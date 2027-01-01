@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [0.5.0] - 2027-01-01
 
+### Added
+
+- `--scale` makes the picture smaller, for viewers that cannot make it fit their window.
+
 ### Changed
 
 - The session ends if something closes or hides the sign on the screen.

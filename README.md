@@ -18,6 +18,7 @@ If you copy `ayna.exe` somewhere else, give it a folder of its own, not the one 
 ayna                    # only this computer can connect, at 127.0.0.1:5900
 ayna --listen 0.0.0.0   # other computers can connect, with a password
 ayna --monitor 1        # show only the first monitor from the left
+ayna --scale 50         # make the picture half as wide and high
 ```
 
 Press Ctrl+C to stop. To try it on the same computer, connect a VNC viewer such as [TigerVNC](https://tigervnc.org) in view-only mode:
@@ -59,6 +60,7 @@ You can type any letter, but the clipboard of Guacamole carries only Western Eur
 - It takes pictures with Desktop Duplication, where Windows says what changed. On a 5120x1440 desktop that takes about 1.5 ms after a small change, and ayna used 5 to 11% of a CPU core with a viewer connected.
 - Where Desktop Duplication does not work, such as with a turned monitor, it copies the whole screen each time. That took 45 to 65 ms on the same desktop, and a third of a CPU core.
 - Windows does not let a normal program show the lock screen or the administrator prompt (UAC), and ignores the viewer's mouse and keyboard while a window of an administrator is in front.
+- TigerVNC does not make a large picture fit its window. `--scale` does that on this side, from 10 to 100 percent, and there is less to send. Small letters get harder to read.
 - If the screen size changes, the viewer follows. One that cannot is disconnected and has to connect again.
 - Text that you copy on one side can be pasted on the other, in any language. Files and pictures are not shared. Viewers that do not know the extended clipboard get only Western European letters. TigerVNC ignores more than 256 KB unless you raise its `MaxCutText`; ayna shares up to 10 MB.
 

@@ -12,6 +12,7 @@ mod pixels;
 #[cfg(test)]
 mod random;
 mod rfb;
+mod scale;
 mod server;
 mod session;
 mod win;
@@ -47,6 +48,9 @@ struct Cli {
     /// Show only this monitor, counted from the left. Without it, ayna shows all.
     #[arg(long, value_name = "NUMBER")]
     monitor: Option<NonZeroUsize>,
+    /// Make the picture smaller, to this percentage.
+    #[arg(long, value_name = "PERCENT", default_value_t = 100, value_parser = clap::value_parser!(u16).range(10..=100))]
+    scale: u16,
 }
 
 fn main() -> ExitCode {
@@ -58,9 +62,9 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<Infallible, Error> {
     win::use_real_pixels();
-    let monitor = cli.monitor;
+    let (monitor, scale) = (cli.monitor, cli.scale);
     // Better to fail now than when a viewer comes.
-    Screen::new(monitor)?;
+    Screen::new(monitor, scale)?;
     let listener = TcpListener::bind((cli.listen, cli.port))?;
     println!(
         "Listening on {}. Press Ctrl+C to stop.",
@@ -74,7 +78,7 @@ fn run(cli: &Cli) -> Result<Infallible, Error> {
         Some(hire_guard(cli.new_password)?)
     };
     Server::new(guard).run(&listener, move |viewer| {
-        Screen::new(monitor)?.with_sign(viewer)
+        Screen::new(monitor, scale)?.with_sign(viewer)
     })
 }
 

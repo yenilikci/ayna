@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::keys::Key;
 use crate::rfb::{Cursor, Error, Size};
+use crate::scale::{enlarge, scaled, shrink};
 use crate::session::{Desktop, Input};
 use crate::win::duplication::Duplication;
 use crate::win::sign::Sign;
@@ -393,6 +394,11 @@ pub(crate) struct Screen {
     monitor: Option<NonZeroUsize>,
     area: [i32; 4],
     canvas: Canvas,
+    /// How large the picture for the viewer is, in percent.
+    scale: u16,
+    small_size: Size,
+    /// The smaller picture. Empty at 100 percent, where the canvas is used.
+    small: Vec<u8>,
     /// The fast way to take pictures. Windows ends it when it shows the lock
     /// screen or changes a monitor, and some computers do not have it.
     duplication: Option<Duplication>,
@@ -405,12 +411,18 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    pub(crate) fn new(monitor: Option<NonZeroUsize>) -> Result<Self, Error> {
+    pub(crate) fn new(monitor: Option<NonZeroUsize>, scale: u16) -> Result<Self, Error> {
         let area = shown_area(monitor)?;
+        let canvas = Canvas::new(area[2], area[3])?;
+        let small_size = scaled(canvas.size, scale);
+        let pixels = usize::from(small_size.width) * usize::from(small_size.height);
         Ok(Self {
             monitor,
             area,
-            canvas: Canvas::new(area[2], area[3])?,
+            canvas,
+            scale,
+            small_size,
+            small: vec![0; if scale < 100 { pixels * 4 } else { 0 }],
             duplication: None,
             retry_at: Instant::now(),
             cursor: None,
@@ -426,6 +438,37 @@ impl Screen {
         Ok(self)
     }
 
+    /// Takes a new picture, in its full size. While Windows hides the screen, as it
+    /// does for the lock screen, it gives the last one.
+    fn capture(&mut self) -> Result<bool, Error> {
+        if self.sign.as_ref().is_some_and(|sign| !sign.is_visible()) {
+            return Err(io::Error::other("somebody closed the sign on the screen").into());
+        }
+        // A monitor that sleeps can be away for a while.
+        let Ok(area) = shown_area(self.monitor) else {
+            return Ok(false);
+        };
+        if area != self.area {
+            *self = Self {
+                clipboard: self.clipboard,
+                sign: self.sign.take(),
+                ..Self::new(self.monitor, self.scale)?
+            };
+        }
+        if let Some(duplication) = &mut self.duplication {
+            let size = self.canvas.size;
+            match duplication.update(self.canvas.pixels_mut(), size) {
+                Ok(changed) => return Ok(changed),
+                Err(_) => self.duplication = None,
+            }
+        } else if Instant::now() >= self.retry_at {
+            self.duplication = Duplication::new(self.area, self.monitor.is_some()).ok();
+            self.retry_at = Instant::now() + RETRY;
+        }
+        // The fast way starts with what changes next, so this is needed first.
+        self.draw();
+        Ok(true)
+    }
     /// Takes a picture the slow way, which works everywhere.
     fn draw(&self) {
         let [left, top, width, height] = self.area;
@@ -447,44 +490,25 @@ impl Screen {
 }
 
 impl Desktop for Screen {
-    /// While Windows hides the screen, as it does for the lock screen, it gives
-    /// the last picture.
     fn look(&mut self) -> Result<bool, Error> {
-        if self.sign.as_ref().is_some_and(|sign| !sign.is_visible()) {
-            return Err(io::Error::other("somebody closed the sign on the screen").into());
+        let changed = self.capture()?;
+        if changed && !self.small.is_empty() {
+            let (pixels, size) = (self.canvas.pixels(), self.canvas.size);
+            shrink(pixels, size, &mut self.small, self.small_size);
         }
-        // A monitor that sleeps can be away for a while.
-        let Ok(area) = shown_area(self.monitor) else {
-            return Ok(false);
-        };
-        if area != self.area {
-            *self = Self {
-                clipboard: self.clipboard,
-                sign: self.sign.take(),
-                ..Self::new(self.monitor)?
-            };
-        }
-        if let Some(duplication) = &mut self.duplication {
-            let size = self.canvas.size;
-            match duplication.update(self.canvas.pixels_mut(), size) {
-                Ok(changed) => return Ok(changed),
-                Err(_) => self.duplication = None,
-            }
-        } else if Instant::now() >= self.retry_at {
-            self.duplication = Duplication::new(self.area, self.monitor.is_some()).ok();
-            self.retry_at = Instant::now() + RETRY;
-        }
-        // The fast way starts with what changes next, so this is needed first.
-        self.draw();
-        Ok(true)
+        Ok(changed)
     }
 
     fn size(&self) -> Size {
-        self.canvas.size
+        self.small_size
     }
 
     fn pixels(&self) -> &[u8] {
-        self.canvas.pixels()
+        if self.small.is_empty() {
+            self.canvas.pixels()
+        } else {
+            &self.small
+        }
     }
 
     fn cursor(&mut self) -> Option<Cursor> {
@@ -511,7 +535,12 @@ impl Desktop for Screen {
         draw_cursor(info.cursor)
     }
 
-    fn send(&mut self, input: Input) {
+    fn send(&mut self, mut input: Input) {
+        if let Input::Pointer { x, y, .. } = &mut input {
+            let (small, size) = (self.small_size, self.canvas.size);
+            *x = enlarge(*x, small.width, size.width);
+            *y = enlarge(*y, small.height, size.height);
+        }
         send(input, self.area);
     }
 
@@ -756,13 +785,13 @@ mod tests {
     fn takes_a_picture_of_the_screen() {
         let list = monitors();
         for number in 0..=list.len() {
-            let mut screen = Screen::new(NonZeroUsize::new(number)).unwrap();
+            let mut screen = Screen::new(NonZeroUsize::new(number), 100).unwrap();
             let size = screen.size();
             assert!(screen.look().unwrap());
             let pixels = usize::from(size.width) * usize::from(size.height);
             assert_eq!(screen.pixels().len(), pixels * 4);
         }
-        let missing = Screen::new(NonZeroUsize::new(list.len() + 1));
+        let missing = Screen::new(NonZeroUsize::new(list.len() + 1), 100);
         assert!(matches!(missing, Err(Error::Monitor(..))));
     }
 
