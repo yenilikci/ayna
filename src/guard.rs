@@ -221,6 +221,8 @@ mod tests {
                 .verify_callback(|_| Ok(()))
                 .connect(credentials, viewer)
                 .unwrap();
+            // An empty record is allowed, and says nothing.
+            assert_eq!(stream.write(&[]).unwrap(), 0);
             let mut message = vec![0, 0, 0, 2, 0, 0, 0, u8::try_from(password.len()).unwrap()];
             message.extend(b"me");
             message.extend(password.as_bytes());
