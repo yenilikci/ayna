@@ -15,7 +15,9 @@ mod sign;
 use std::ffi::{CStr, c_void};
 use std::io;
 use std::net::IpAddr;
+use std::net::TcpStream;
 use std::num::NonZeroUsize;
+use std::os::windows::io::AsRawSocket;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
@@ -194,6 +196,11 @@ struct RawKey {
     extra: usize,
 }
 
+#[link(name = "ws2_32")]
+unsafe extern "system" {
+    fn setsockopt(socket: usize, level: i32, name: i32, value: *const i32, length: i32) -> i32;
+}
+
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
@@ -231,6 +238,23 @@ unsafe fn find<F: Copy>(library: &str, name: &CStr) -> io::Result<F> {
     // SAFETY: the sizes are equal, and the caller knows the type. The library is
     // never unloaded.
     Ok(unsafe { std::mem::transmute_copy(&function) })
+}
+
+/// Makes reading fail about 20 seconds after the other side is gone without a
+/// word, as when its network is lost. Otherwise Windows would never notice.
+pub(crate) fn notice_silence(stream: &TcpStream) -> io::Result<()> {
+    const SOCKET: i32 = 0xffff;
+    const TCP: i32 = 6;
+    let socket = usize::try_from(stream.as_raw_socket()).map_err(io::Error::other)?;
+    // Ask after 10 quiet seconds, then every 2 seconds, and give up after 5
+    // questions. The last one turns it on.
+    for (level, name, value) in [(TCP, 3, 10), (TCP, 17, 2), (TCP, 16, 5), (SOCKET, 8, 1)] {
+        // SAFETY: the socket is open, and the value is an `i32` of 4 bytes.
+        if unsafe { setsockopt(socket, level, name, &raw const value, 4) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Makes Windows give real pixels, whatever the display scaling. Call it before

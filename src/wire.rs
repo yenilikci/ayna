@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 
 use schannel::tls_stream::TlsStream;
 
+use crate::win;
+
 /// A viewer that does not take an update for this long is gone.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -30,6 +32,7 @@ impl Wire {
     /// Lets the viewer stay. From now on, reading waits only for `poll`.
     pub(crate) fn keep(&mut self, poll: Duration) -> io::Result<()> {
         self.deadline = None;
+        win::notice_silence(&self.stream)?;
         self.stream.set_read_timeout(Some(poll))
     }
 }
