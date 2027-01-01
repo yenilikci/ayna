@@ -10,7 +10,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
-- The picture no longer breaks, freezes or ends the session now and then while much of the screen changes. The last bytes of an update could stay behind.
+- A viewer no longer loses the session now and then while much of the screen changes. The last bytes of an update could stay behind.
 - A viewer whose network is lost is let go after about 20 seconds, and its keys are released.
 - Text that is selected in the console no longer keeps new viewers out.
 - Connections that are reset at once no longer slow down other viewers.
