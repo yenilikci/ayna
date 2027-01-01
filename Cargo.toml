@@ -23,7 +23,8 @@ clap = { version = "4.6.10", features = ["derive"] }
 thiserror = "2.0.21"
 
 [lints.rust]
-unsafe_code = "forbid"
+# Only src/win.rs may use it, to call Windows.
+unsafe_code = "deny"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
