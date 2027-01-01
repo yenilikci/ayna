@@ -7,15 +7,22 @@
     reason = "only Windows can show the screen and press keys"
 )]
 
+mod duplication;
+
 use std::ffi::c_void;
 use std::io;
 use std::ptr::null_mut;
+use std::time::{Duration, Instant};
 
 use crate::keys::Key;
 use crate::rfb::{Cursor, Error, Size};
 use crate::session::{Desktop, Input};
+use crate::win::duplication::Duplication;
 
 type Handle = *mut c_void;
+
+/// How long to take slow pictures before trying the fast way again.
+const RETRY: Duration = Duration::from_secs(2);
 
 const PER_MONITOR_AWARE_V2: isize = -4;
 const SM_XVIRTUALSCREEN: i32 = 76;
@@ -196,7 +203,7 @@ struct Canvas {
     dc: Handle,
     bitmap: Handle,
     /// The pixels of `bitmap`, `length` bytes.
-    pixels: *const u8,
+    pixels: *mut u8,
     length: usize,
 }
 
@@ -250,6 +257,12 @@ impl Canvas {
         // Only the drawing functions write to it, and GdiFlush waited for them.
         unsafe { std::slice::from_raw_parts(self.pixels, self.length) }
     }
+
+    fn pixels_mut(&mut self) -> &mut [u8] {
+        GdiFlush();
+        // SAFETY: as above, and `self` is borrowed for as long as the slice.
+        unsafe { std::slice::from_raw_parts_mut(self.pixels, self.length) }
+    }
 }
 
 impl Drop for Canvas {
@@ -264,6 +277,10 @@ impl Drop for Canvas {
 pub(crate) struct Screen {
     area: [i32; 4],
     canvas: Canvas,
+    /// The fast way to take pictures. Windows ends it when it shows the lock
+    /// screen or changes a monitor, and some computers do not have it.
+    duplication: Option<Duplication>,
+    retry_at: Instant,
     /// The pointer that was seen last. Null is a hidden one.
     cursor: Option<Handle>,
 }
@@ -274,18 +291,14 @@ impl Screen {
         Ok(Self {
             area,
             canvas: Canvas::new(area[2], area[3])?,
+            duplication: None,
+            retry_at: Instant::now(),
             cursor: None,
         })
     }
-}
 
-impl Desktop for Screen {
-    /// While Windows hides the screen, as it does for the lock screen, it gives
-    /// the last picture.
-    fn look(&mut self) -> Result<bool, Error> {
-        if all_monitors() != self.area {
-            *self = Self::new()?;
-        }
+    /// Takes a picture the slow way, which works everywhere.
+    fn draw(&self) {
         let [left, top, width, height] = self.area;
         let screen = GetDC(null_mut());
         // A failure leaves the last picture on the canvas.
@@ -301,6 +314,28 @@ impl Desktop for Screen {
             SRCCOPY,
         );
         ReleaseDC(null_mut(), screen);
+    }
+}
+
+impl Desktop for Screen {
+    /// While Windows hides the screen, as it does for the lock screen, it gives
+    /// the last picture.
+    fn look(&mut self) -> Result<bool, Error> {
+        if all_monitors() != self.area {
+            *self = Self::new()?;
+        }
+        if let Some(duplication) = &mut self.duplication {
+            let size = self.canvas.size;
+            match duplication.update(self.canvas.pixels_mut(), size) {
+                Ok(changed) => return Ok(changed),
+                Err(_) => self.duplication = None,
+            }
+        } else if Instant::now() >= self.retry_at {
+            self.duplication = Duplication::new(self.area).ok();
+            self.retry_at = Instant::now() + RETRY;
+        }
+        // The fast way starts with what changes next, so this is needed first.
+        self.draw();
         Ok(true)
     }
 

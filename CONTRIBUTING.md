@@ -24,7 +24,7 @@ Thanks for your interest in ayna.
 
 ## Code rules
 
-- No `unsafe` code outside `src/win.rs`, which calls Windows. Explain each use with a `SAFETY` comment. Code that reads network data stays free of it.
+- No `unsafe` code outside `src/win.rs` and `src/win/`, which call Windows. Explain each use with a `SAFETY` comment. Code that reads network data stays free of it.
 - No `unwrap`, `expect` or `panic!` outside tests. Return errors instead.
 - Public items need doc comments, with `# Errors` and `# Panics` sections where they apply, and examples that use `?`, not `unwrap`.
 - A new dependency must have a licence that `deny.toml` allows. Prefer `default-features = false`.
