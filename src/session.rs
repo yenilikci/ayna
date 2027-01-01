@@ -33,13 +33,19 @@ pub(crate) enum Input {
     },
 }
 
-/// Serves one viewer until it leaves. `grab` fills its argument with the pixels
-/// of the screen, and `send` does what the viewer does.
+/// The computer that is shown.
+pub(crate) trait Desktop {
+    /// Fills `frame` with the pixels on the screen now.
+    fn grab(&mut self, frame: &mut Vec<u8>) -> Result<(), Error>;
+    /// Does what the viewer did.
+    fn send(&mut self, input: Input);
+}
+
+/// Serves one viewer until it leaves.
 pub(crate) fn serve(
     mut stream: TcpStream,
     size: Size,
-    mut grab: impl FnMut(&mut Vec<u8>) -> Result<(), Error>,
-    mut send: impl FnMut(Input),
+    desktop: &mut impl Desktop,
 ) -> Result<(), Error> {
     stream.set_nodelay(true)?;
     stream.set_write_timeout(Some(PATIENCE))?;
@@ -48,17 +54,16 @@ pub(crate) fn serve(
     stream.set_read_timeout(Some(POLL))?;
 
     let mut held = Held::default();
-    let result = exchange(&mut stream, size, &mut grab, &mut send, &mut held);
+    let result = exchange(&mut stream, size, desktop, &mut held);
     // Whatever ended the session, leave no key or button pressed.
-    held.release(&mut send);
+    held.release(desktop);
     result
 }
 
 fn exchange(
     stream: &mut TcpStream,
     size: Size,
-    grab: &mut impl FnMut(&mut Vec<u8>) -> Result<(), Error>,
-    send: &mut impl FnMut(Input),
+    desktop: &mut impl Desktop,
     held: &mut Held,
 ) -> Result<(), Error> {
     let mut chunk = [0; 4096];
@@ -106,9 +111,14 @@ fn exchange(
                     down,
                     keysym,
                     scan_code,
-                } => held.key(down, keysym, scan_code, send),
+                } => held.key(down, keysym, scan_code, desktop),
                 Message::Pointer { buttons, x, y } => {
-                    held.pointer(x.min(size.width - 1), y.min(size.height - 1), buttons, send);
+                    held.pointer(
+                        x.min(size.width - 1),
+                        y.min(size.height - 1),
+                        buttons,
+                        desktop,
+                    );
                 }
                 Message::Clipboard { length } => skip = length as usize,
             }
@@ -120,7 +130,7 @@ fn exchange(
             continue;
         }
         next_update = Instant::now() + UPDATE_INTERVAL;
-        grab(&mut frame)?;
+        desktop.grab(&mut frame)?;
         if incremental && !announce_raw_keys && frame == shown {
             continue;
         }
@@ -144,19 +154,13 @@ struct Held {
 }
 
 impl Held {
-    fn key(
-        &mut self,
-        down: bool,
-        keysym: u32,
-        scan_code: Option<u32>,
-        send: &mut impl FnMut(Input),
-    ) {
+    fn key(&mut self, down: bool, keysym: u32, scan_code: Option<u32>, desktop: &mut impl Desktop) {
         // Shift can change the symbol between press and release: a, then A.
         let letter = u8::try_from(keysym).map_or(keysym, |k| k.to_ascii_lowercase().into());
         let id = scan_code.map_or((false, letter), |code| (true, code));
         if !down {
             if let Some(key) = self.keys.remove(&id) {
-                send(Input::Key { key, down });
+                desktop.send(Input::Key { key, down });
             }
             return;
         }
@@ -170,21 +174,21 @@ impl Held {
         if !matches!(key, Key::Text(_)) {
             self.keys.insert(id, key);
         }
-        send(Input::Key { key, down });
+        desktop.send(Input::Key { key, down });
     }
 
-    fn pointer(&mut self, x: u16, y: u16, now: u8, send: &mut impl FnMut(Input)) {
+    fn pointer(&mut self, x: u16, y: u16, now: u8, desktop: &mut impl Desktop) {
         let before = std::mem::replace(&mut self.buttons, now);
         (self.x, self.y) = (x, y);
-        send(Input::Pointer { x, y, before, now });
+        desktop.send(Input::Pointer { x, y, before, now });
     }
 
-    fn release(&mut self, send: &mut impl FnMut(Input)) {
+    fn release(&mut self, desktop: &mut impl Desktop) {
         for (_, key) in self.keys.drain() {
-            send(Input::Key { key, down: false });
+            desktop.send(Input::Key { key, down: false });
         }
         if self.buttons != 0 {
-            self.pointer(self.x, self.y, 0, send);
+            self.pointer(self.x, self.y, 0, desktop);
         }
     }
 }
@@ -192,7 +196,7 @@ impl Held {
 #[cfg(test)]
 mod tests {
     use std::net::TcpListener;
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{Receiver, Sender, channel};
     use std::thread;
 
     use super::*;
@@ -210,8 +214,27 @@ mod tests {
     struct Viewer {
         stream: TcpStream,
         inputs: Receiver<Input>,
-        paint: std::sync::mpsc::Sender<u8>,
+        paint: Sender<u8>,
         session: thread::JoinHandle<Result<(), Error>>,
+    }
+
+    struct Painting {
+        colour: u8,
+        painted: Receiver<u8>,
+        inputs: Sender<Input>,
+    }
+
+    impl Desktop for Painting {
+        fn grab(&mut self, frame: &mut Vec<u8>) -> Result<(), Error> {
+            self.colour = self.painted.try_iter().last().unwrap_or(self.colour);
+            frame.clear();
+            frame.resize(4 * 2 * 4, self.colour);
+            Ok(())
+        }
+
+        fn send(&mut self, input: Input) {
+            self.inputs.send(input).unwrap();
+        }
     }
 
     fn connect() -> Viewer {
@@ -221,18 +244,12 @@ mod tests {
         let server = listener.accept().unwrap().0;
         let (input_sender, inputs) = channel();
         let (paint, painted) = channel();
-        let session = thread::spawn(move || {
-            let mut colour = 7;
-            let grab = |frame: &mut Vec<u8>| {
-                colour = painted.try_iter().last().unwrap_or(colour);
-                frame.clear();
-                frame.resize(4 * 2 * 4, colour);
-                Ok(())
-            };
-            serve(server, SIZE, grab, |input| {
-                input_sender.send(input).unwrap();
-            })
-        });
+        let mut desktop = Painting {
+            colour: 7,
+            painted,
+            inputs: input_sender,
+        };
+        let session = thread::spawn(move || serve(server, SIZE, &mut desktop));
         stream.write_all(b"RFB 003.008\n\x01\x01").unwrap();
         stream.read_exact(&mut [0; 12 + 2 + 4 + 28]).unwrap();
         Viewer {

@@ -56,10 +56,8 @@ fn run(port: u16) -> Result<Infallible, Error> {
 }
 
 fn show_screen(stream: TcpStream) -> Result<(), Error> {
-    let screen = Screen::new()?;
-    let size = screen.size();
-    let grab = |frame: &mut Vec<u8>| screen.grab(frame);
-    session::serve(stream, size, grab, |input| win::send(input, size))
+    let mut screen = Screen::new()?;
+    session::serve(stream, screen.size(), &mut screen)
 }
 
 #[cfg(test)]

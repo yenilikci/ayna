@@ -13,7 +13,7 @@ use std::ptr::null_mut;
 
 use crate::keys::Key;
 use crate::rfb::{Error, Size};
-use crate::session::Input;
+use crate::session::{Desktop, Input};
 
 type Handle = *mut c_void;
 
@@ -200,10 +200,12 @@ impl Screen {
     pub(crate) fn size(&self) -> Size {
         self.size
     }
+}
 
-    /// Fills `frame` with the pixels on the screen now. While Windows hides the
-    /// screen, as it does for the lock screen, it gives the last picture.
-    pub(crate) fn grab(&self, frame: &mut Vec<u8>) -> Result<(), Error> {
+impl Desktop for Screen {
+    /// While Windows hides the screen, as it does for the lock screen, it gives
+    /// the last picture.
+    fn grab(&mut self, frame: &mut Vec<u8>) -> Result<(), Error> {
         if all_monitors() != self.area {
             return Err(Error::ScreenSize);
         }
@@ -220,6 +222,10 @@ impl Screen {
         frame.extend_from_slice(pixels);
         Ok(())
     }
+
+    fn send(&mut self, input: Input) {
+        send(input, self.size);
+    }
 }
 
 impl Drop for Screen {
@@ -231,7 +237,7 @@ impl Drop for Screen {
 
 /// Does what the viewer did. Windows ignores it while a window of an
 /// administrator is in front, and does not say so.
-pub(crate) fn send(input: Input, size: Size) {
+fn send(input: Input, size: Size) {
     let inputs: Vec<RawInput> = match input {
         Input::Pointer { x, y, before, now } => mouse(x, y, before, now, size)
             .into_iter()
@@ -350,7 +356,7 @@ mod tests {
 
     #[test]
     fn takes_a_picture_of_the_screen() {
-        let screen = Screen::new().unwrap();
+        let mut screen = Screen::new().unwrap();
         let size = screen.size();
         let mut frame = Vec::new();
         screen.grab(&mut frame).unwrap();
