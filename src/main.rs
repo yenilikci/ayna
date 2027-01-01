@@ -1,4 +1,4 @@
-//! A small VNC server for Windows that only this computer can reach
+//! A small VNC server for Windows, encrypted on the network
 
 #[cfg(not(windows))]
 compile_error!("ayna runs only on Windows");
@@ -27,7 +27,7 @@ use crate::rfb::Error;
 use crate::server::Server;
 use crate::win::Screen;
 
-/// A small VNC server for Windows that only this computer can reach
+/// A small VNC server for Windows, encrypted on the network
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {

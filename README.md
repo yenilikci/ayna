@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-A small VNC server for Windows that only this computer can reach
+A small VNC server for Windows, encrypted on the network
 
 ## Install
 
@@ -13,8 +13,8 @@ cargo install --locked --git https://github.com/yenilikci/ayna
 ## Usage
 
 ```sh
-ayna                # listens on 127.0.0.1:5900
-ayna --port 5901
+ayna                    # only this computer can connect, at 127.0.0.1:5900
+ayna --listen 0.0.0.0   # other computers can connect, with a password
 ```
 
 Press Ctrl+C to stop. To try it on the same computer, connect a VNC viewer such as [TigerVNC](https://tigervnc.org) in view-only mode:
@@ -25,18 +25,19 @@ vncviewer -ViewOnly 127.0.0.1::5900
 
 Without `-ViewOnly`, each key you type in the viewer comes back to the viewer, again and again.
 
-To connect from another computer, use an SSH tunnel. This needs an SSH server on the computer that runs ayna:
+### From another computer
 
-```sh
-ssh -L 5900:127.0.0.1:5900 user@computer
-```
+1. Start `ayna --listen 0.0.0.0`, or give the address of one network card instead of `0.0.0.0`. The first time, ayna shows a password. Write it down: ayna keeps only a hash of it. `--new-password` makes another one.
+2. Windows asks whether ayna may use the network. Allow it only for the kind of network you are on.
+3. Connect with TigerVNC to the address of the computer. It does not know the certificate, which ayna made itself, and asks. Say yes only if it shows the same `pin-sha256` as ayna. Any user name will do.
 
-The viewer then connects to `127.0.0.1:5900` on your side.
+Do not open the port to the internet: use a VPN there. ayna is young, and nobody else has checked its security yet.
 
 ## What to expect
 
 - It shows all monitors as one picture with the mouse pointer, and takes the mouse and the keyboard.
-- **There is no password.** ayna listens only on `127.0.0.1`, so no other computer can connect directly, but every program and user on this computer can. Do not run it on a computer you share.
+- On the network, only viewers with TLS and the password come in (VeNCrypt with X509Plain, as in TigerVNC). There is no option to turn that off. Viewers that know only the old VNC password cannot connect.
+- **On `127.0.0.1` there is no password.** No other computer can connect there, but every program and user on this computer can. Do not run it on a computer you share.
 - One viewer at a time. A new one takes the place of the last one.
 - It sends only the parts of the screen that changed, compressed with ZRLE if the viewer knows it.
 - It takes pictures with Desktop Duplication, where Windows says what changed. On a 5120x1440 desktop that takes about 1.5 ms after a small change, and ayna used 5 to 11% of a CPU core with a viewer connected.

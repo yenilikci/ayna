@@ -4,6 +4,20 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.3.0] - 2027-01-01
+
+### Added
+
+- `--listen` opens ayna to other computers, always with TLS and a password that ayna makes. `--new-password` makes another one.
+
+### Changed
+
+- A new viewer takes the place of the last one instead of waiting for it.
+
+### Fixed
+
+- A viewer that stays at the door, or leaves too early, no longer stops others from connecting.
+
 ## [0.2.1] - 2027-01-01
 
 ### Changed
