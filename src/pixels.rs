@@ -6,6 +6,7 @@ use crate::rfb::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PixelFormat {
     bits: u8,
+    depth: u8,
     big_endian: bool,
     /// The largest value of red, green and blue.
     max: [u16; 3],
@@ -17,6 +18,7 @@ impl PixelFormat {
     /// What Windows captures: blue, green, red and an unused byte.
     pub(crate) const NATIVE: Self = Self {
         bits: 32,
+        depth: 24,
         big_endian: false,
         max: [255; 3],
         shift: [16, 8, 0],
@@ -26,7 +28,7 @@ impl PixelFormat {
     pub(crate) fn from_bytes(bytes: &[u8; 16]) -> Result<Self, Error> {
         let [
             bits,
-            _depth,
+            depth,
             big_endian,
             true_colour,
             r1,
@@ -46,6 +48,7 @@ impl PixelFormat {
         }
         Ok(Self {
             bits,
+            depth,
             big_endian: big_endian != 0,
             max: [[r1, r0], [g1, g0], [b1, b0]].map(u16::from_be_bytes),
             shift,
@@ -56,10 +59,9 @@ impl PixelFormat {
     pub(crate) fn to_bytes(self) -> [u8; 16] {
         let [[r1, r0], [g1, g0], [b1, b0]] = self.max.map(u16::to_be_bytes);
         let [r, g, b] = self.shift;
-        let depth = if self.bits == 32 { 24 } else { self.bits };
         let big_endian = u8::from(self.big_endian);
         [
-            self.bits, depth, big_endian, 1, r1, r0, g1, g0, b1, b0, r, g, b, 0, 0, 0,
+            self.bits, self.depth, big_endian, 1, r1, r0, g1, g0, b1, b0, r, g, b, 0, 0, 0,
         ]
     }
 
@@ -69,22 +71,45 @@ impl PixelFormat {
             out.extend_from_slice(pixels);
             return;
         }
+        let size = usize::from(self.bits / 8);
         for pixel in pixels.chunks_exact(4) {
-            let (blue, green, red) = (pixel[0], pixel[1], pixel[2]);
-            let mut value = 0_u32;
-            for ((colour, max), shift) in
-                [red, green, blue].into_iter().zip(self.max).zip(self.shift)
-            {
-                value |= ((u32::from(colour) * u32::from(max) + 127) / 255) << shift;
-            }
-            let little = value.to_le_bytes();
-            let big = value.to_be_bytes();
-            let size = usize::from(self.bits / 8);
-            out.extend_from_slice(if self.big_endian {
-                &big[4 - size..]
-            } else {
-                &little[..size]
-            });
+            out.extend_from_slice(&self.convert(pixel)[..size]);
+        }
+    }
+
+    /// Like `write`, but leaves out the byte of a 32-bit pixel that has no
+    /// colour in it. ZRLE calls this a `CPIXEL`.
+    pub(crate) fn write_compact(self, pixels: &[u8], out: &mut Vec<u8>) {
+        if self == Self::NATIVE {
+            out.extend(pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
+            return;
+        }
+        let size = usize::from(self.bits / 8);
+        let colours = (0..3).fold(0, |all, i| all | u32::from(self.max[i]) << self.shift[i]);
+        let low = colours < 1 << 24;
+        let used = if size < 4 || self.depth > 24 || !low && colours & 0xff != 0 {
+            0..size
+        } else if low == self.big_endian {
+            1..4
+        } else {
+            0..3
+        };
+        for pixel in pixels.chunks_exact(4) {
+            out.extend_from_slice(&self.convert(pixel)[used.clone()]);
+        }
+    }
+
+    /// Converts one pixel. A format with fewer than 32 bits uses the first bytes.
+    fn convert(self, pixel: &[u8]) -> [u8; 4] {
+        let mut value = 0_u32;
+        for (i, colour) in [pixel[2], pixel[1], pixel[0]].into_iter().enumerate() {
+            let scaled = (u32::from(colour) * u32::from(self.max[i]) + 127) / 255;
+            value |= scaled << self.shift[i];
+        }
+        if self.big_endian {
+            (value << (32 - self.bits)).to_be_bytes()
+        } else {
+            value.to_le_bytes()
         }
     }
 }
@@ -127,6 +152,27 @@ mod tests {
         let bytes = [8, 8, 0, 1, 0, 7, 0, 7, 0, 3, 0, 3, 6, 0, 0, 0];
         let format = PixelFormat::from_bytes(&bytes).unwrap();
         assert_eq!(written(format), [0b00_100_111]);
+    }
+
+    #[test]
+    fn leaves_out_the_byte_without_a_colour() {
+        let compact = |big_endian, shift: [u8; 3], depth| {
+            let [r, g, b] = shift;
+            let bytes = [
+                32, depth, big_endian, 1, 0, 255, 0, 255, 0, 255, r, g, b, 0, 0, 0,
+            ];
+            let mut out = Vec::new();
+            let format = PixelFormat::from_bytes(&bytes).unwrap();
+            format.write_compact(&[3, 2, 1, 9], &mut out);
+            out
+        };
+        assert_eq!(compact(0, [16, 8, 0], 24), [3, 2, 1]);
+        assert_eq!(compact(1, [16, 8, 0], 24), [1, 2, 3]);
+        assert_eq!(compact(0, [24, 16, 8], 24), [3, 2, 1]);
+        assert_eq!(compact(1, [24, 16, 8], 24), [1, 2, 3]);
+        assert_eq!(compact(0, [0, 8, 16], 24), [1, 2, 3]);
+        assert_eq!(compact(0, [16, 8, 0], 32), [3, 2, 1, 0]);
+        assert_eq!(compact(0, [24, 8, 0], 24), [3, 2, 0, 1]);
     }
 
     #[test]

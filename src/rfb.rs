@@ -6,9 +6,12 @@ use std::io::{self, Read, Write};
 
 use crate::areas::Area;
 use crate::pixels::PixelFormat;
+use crate::zrle::Zrle;
 
 /// The encoding of pixels as they are.
 const RAW: i32 = 0;
+/// The encoding that `Zrle` writes.
+pub(crate) const ZRLE: i32 = 16;
 /// Tells the client that it can send the scan code of each key.
 pub(crate) const RAW_KEYS: i32 = -258;
 
@@ -196,6 +199,18 @@ impl Update {
         for row in area.rows(frame, width) {
             format.write(row, out);
         }
+    }
+
+    /// Like `raw`, but smaller.
+    pub(crate) fn zrle(
+        &mut self,
+        area: Area,
+        frame: &[u8],
+        width: u16,
+        format: PixelFormat,
+        encoder: &mut Zrle,
+    ) -> io::Result<()> {
+        encoder.write(area, frame, width, format, self.part(area, ZRLE))
     }
 
     /// The bytes to send, or `None` if nothing was added.

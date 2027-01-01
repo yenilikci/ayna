@@ -21,6 +21,7 @@ publish = false
 [dependencies]
 # No colour: it needs windows-sys, which the GNU toolchain cannot build without binutils.
 clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
+flate2 = { version = "1.2.0", default-features = false, features = ["rust_backend"] }
 thiserror = "2.0.21"
 
 [lints.rust]

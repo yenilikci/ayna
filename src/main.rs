@@ -9,6 +9,7 @@ mod pixels;
 mod rfb;
 mod session;
 mod win;
+mod zrle;
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};

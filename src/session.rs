@@ -9,6 +9,7 @@ use crate::areas;
 use crate::keys::{self, Key};
 use crate::pixels::PixelFormat;
 use crate::rfb::{self, Error, Message, Size, Update};
+use crate::zrle::Zrle;
 
 /// The shortest time between two updates.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(33);
@@ -73,6 +74,8 @@ fn exchange(
     let mut skip = 0_usize;
     let mut format = PixelFormat::NATIVE;
     let mut offer_raw_keys = false;
+    let mut use_zrle = false;
+    let mut zrle = Zrle::new();
     // The update the viewer waits for, and whether it wants only changes.
     let mut wanted: Option<bool> = None;
     let mut next_update = Instant::now();
@@ -104,7 +107,10 @@ fn exchange(
                     format = new;
                     shown.clear();
                 }
-                Message::Encodings(list) => offer_raw_keys = list.contains(&rfb::RAW_KEYS),
+                Message::Encodings(list) => {
+                    offer_raw_keys = list.contains(&rfb::RAW_KEYS);
+                    use_zrle = list.contains(&rfb::ZRLE);
+                }
                 Message::UpdateRequest { incremental } => {
                     wanted = Some(incremental && wanted.unwrap_or(true));
                 }
@@ -140,7 +146,11 @@ fn exchange(
             update.offer_raw_keys();
         }
         for area in areas::changed(&shown, &frame, size) {
-            update.raw(area, &frame, size.width, format);
+            if use_zrle {
+                update.zrle(area, &frame, size.width, format, &mut zrle)?;
+            } else {
+                update.raw(area, &frame, size.width, format);
+            }
         }
         let Some(update) = update.finish() else {
             continue;
