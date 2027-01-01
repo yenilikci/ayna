@@ -18,7 +18,9 @@ if grep -qaiE '[a-z]:[\\/]users[\\/]' "$program"; then
   exit 1
 fi
 
-out="target/package/$name"
+# Not in target/package, where `cargo package` unpacks the sources.
+out="target/zip/$name"
+rm -rf target/zip
 mkdir -p "$out"
 cp "$program" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$out/"
 
@@ -37,5 +39,5 @@ cargo tree --locked -e normal --target x86_64-pc-windows-gnu --prefix none -f '{
 
 zip="target/$name-windows-x64.zip"
 # The tar of Windows writes .zip files, the one of Git does not.
-"$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -c -f "$zip" -C target/package "$name"
+"$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -c -f "$zip" -C target/zip "$name"
 sha256sum "$zip"
