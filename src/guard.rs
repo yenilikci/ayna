@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(answer, [0, 0, 0, 0]);
         result.unwrap();
 
-        for wrong in ["", "abcd-efgh-ijkm-npqr", &trial.password[1..]] {
+        for wrong in ["", "abcdefgh", &trial.password[1..]] {
             let (answer, result) = trial.try_password(wrong);
             assert_eq!(answer, [0, 0, 0, 1]);
             assert!(matches!(result, Err(Error::Password)));

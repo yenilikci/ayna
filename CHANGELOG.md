@@ -13,6 +13,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
+- New passwords have 8 signs instead of 16, and no dashes. Older ones still work.
 - The session ends if something closes or hides the sign on the screen.
 
 ### Fixed

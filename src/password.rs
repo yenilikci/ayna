@@ -1,7 +1,9 @@
 //! The password for viewers on the network.
 //!
-//! ayna makes it, so it is never weak. That is why a plain hash is enough to
-//! keep: nobody can try 2^80 passwords.
+//! ayna makes it, so it is never an easy one. It is short enough to type: at 32
+//! tries a second, all that the guard allows, half of the 2^40 passwords take
+//! more than 500 years. Who can read the file with the hash can find it much
+//! faster, but runs programs as this user already.
 
 use std::fs;
 use std::io;
@@ -11,7 +13,7 @@ use crate::win::crypto::{random, sha256};
 
 /// 32 signs, without those that look alike.
 const SIGNS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
-const LENGTH: usize = 16;
+const LENGTH: usize = 8;
 
 /// What ayna remembers of the password.
 pub(crate) struct Password {
@@ -32,15 +34,10 @@ impl Password {
     pub(crate) fn make(file: &Path) -> io::Result<(Self, String)> {
         let mut bytes = [0; LENGTH];
         random(&mut bytes)?;
-        let signs: Vec<char> = bytes
+        let text: String = bytes
             .iter()
-            .map(|byte| SIGNS[usize::from(byte % 32)].into())
+            .map(|byte| char::from(SIGNS[usize::from(byte % 32)]))
             .collect();
-        let groups: Vec<String> = signs
-            .chunks(4)
-            .map(|group| group.iter().collect())
-            .collect();
-        let text = groups.join("-");
         let hash = sha256(text.as_bytes())?;
         fs::write(file, hash)?;
         Ok((Self { hash }, text))
@@ -68,7 +65,7 @@ mod tests {
         assert!(password.is(text.as_bytes()));
         assert!(!password.is(old.as_bytes()));
         assert!(!password.is(b""));
-        assert_eq!(text.len(), 19);
+        assert_eq!(text.len(), 8);
         assert!(!fs::read(&file).unwrap().starts_with(text.as_bytes()));
 
         fs::write(&file, b"short").unwrap();
