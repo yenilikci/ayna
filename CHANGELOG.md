@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2027-01-01
+
+### Added
+
+- The viewer shows the mouse pointer of this computer.
+- The viewer follows when the screen size changes.
+
+### Changed
+
+- Only the parts of the screen that changed are sent, compressed with ZRLE if the viewer knows it.
+
+## [0.1.0] - 2027-01-01
+
 ### Added
 
 - A VNC server for Windows that shows all monitors and takes the mouse and the keyboard. It listens only on `127.0.0.1`.
