@@ -8,7 +8,7 @@ use std::ffi::c_void;
 use std::io;
 use std::ptr::{NonNull, null, null_mut};
 
-use super::{Handle, check, find};
+use super::{Handle, Rect, check, find};
 use crate::rfb::Size;
 
 const SM_CMONITORS: i32 = 80;
@@ -56,16 +56,6 @@ type CreateDevice = unsafe extern "system" fn(
 /// `GUID`.
 #[repr(C)]
 struct Guid(u32, u16, u16, [u8; 8]);
-
-/// `RECT`.
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Rect {
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-}
 
 /// `DXGI_OUTPUT_DESC`.
 #[repr(C)]
@@ -202,8 +192,8 @@ pub(super) struct Duplication {
 
 impl Duplication {
     /// Starts for the monitors in `area`, which is left, top, width and height.
-    /// Fails if it does not work for each of them.
-    pub(super) fn new(area: [i32; 4]) -> io::Result<Self> {
+    /// Fails if it does not work for each of them, or for the only `one`.
+    pub(super) fn new(area: [i32; 4], one: bool) -> io::Result<Self> {
         // SAFETY: the types are those of the documentation.
         let (create_factory, create_device) = unsafe {
             (
@@ -230,8 +220,8 @@ impl Duplication {
             }
         }
         // A monitor that is missing here, as some USB ones are, would stay black.
-        let count = usize::try_from(super::GetSystemMetrics(SM_CMONITORS));
-        if count.is_ok_and(|count| monitors.len() < count) || monitors.is_empty() {
+        let all = usize::try_from(super::GetSystemMetrics(SM_CMONITORS)).unwrap_or(0);
+        if monitors.len() < if one { 1 } else { all.max(1) } {
             return Err(io::Error::other("not every monitor can be duplicated"));
         }
         Ok(Self { monitors })
@@ -248,7 +238,8 @@ impl Duplication {
     }
 }
 
-/// The place of a monitor in the picture of `area`, or `None` if it is off.
+/// The place of a monitor in the picture of `area`, or `None` if it is off or
+/// not in there.
 fn place_of(output: &Com, area: [i32; 4]) -> io::Result<Option<Rect>> {
     type Function = unsafe extern "system" fn(Handle, *mut OutputInfo) -> i32;
     let mut info = OutputInfo::default();
@@ -270,10 +261,13 @@ fn place_of(output: &Com, area: [i32; 4]) -> io::Result<Option<Rect>> {
         && 0 <= place.top
         && place.top < place.bottom
         && place.bottom <= height;
+    if !inside {
+        return Ok(None);
+    }
     // shortcut: a turned monitor has a turned picture; turn it back when someone
     // with such a monitor finds the slower way too slow.
-    if !inside || info.rotation > 1 {
-        return Err(io::Error::other("the monitor is turned or out of place"));
+    if info.rotation > 1 {
+        return Err(io::Error::other("the monitor is turned"));
     }
     Ok(Some(place))
 }

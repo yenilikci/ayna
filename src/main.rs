@@ -18,6 +18,7 @@ mod zrle;
 
 use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -41,6 +42,9 @@ struct Cli {
     /// Make a new password for viewers on the network.
     #[arg(long, requires = "listen")]
     new_password: bool,
+    /// Show only this monitor, counted from the left. Without it, ayna shows all.
+    #[arg(long, value_name = "NUMBER")]
+    monitor: Option<NonZeroUsize>,
 }
 
 fn main() -> ExitCode {
@@ -52,6 +56,9 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<Infallible, Error> {
     win::use_real_pixels();
+    let monitor = cli.monitor;
+    // Better to fail now than when a viewer comes.
+    Screen::new(monitor)?;
     let listener = TcpListener::bind((cli.listen, cli.port))?;
     println!(
         "Listening on {}. Press Ctrl+C to stop.",
@@ -64,7 +71,7 @@ fn run(cli: &Cli) -> Result<Infallible, Error> {
     } else {
         Some(hire_guard(cli.new_password)?)
     };
-    Server::new(guard).run(&listener, Screen::new)
+    Server::new(guard).run(&listener, move || Screen::new(monitor))
 }
 
 fn hire_guard(new_password: bool) -> Result<Guard, Error> {

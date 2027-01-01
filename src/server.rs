@@ -37,10 +37,10 @@ impl Server {
     }
 
     /// Takes connections forever. `open` makes the screen for one viewer.
-    pub(crate) fn run<D: Desktop + 'static>(
+    pub(crate) fn run<D: Desktop>(
         self,
         listener: &TcpListener,
-        open: fn() -> Result<D, Error>,
+        open: impl Fn() -> Result<D, Error> + Copy + Send + 'static,
     ) -> ! {
         let server = Arc::new(self);
         loop {
@@ -98,7 +98,7 @@ impl Server {
         stream: TcpStream,
         address: IpAddr,
         name: &impl Display,
-        open: fn() -> Result<D, Error>,
+        open: impl Fn() -> Result<D, Error>,
     ) -> Result<(), Error> {
         let socket = stream.try_clone().map(Arc::new);
         let connection = session::admit(stream, self.guard.as_ref());

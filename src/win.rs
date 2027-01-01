@@ -13,6 +13,7 @@ mod duplication;
 
 use std::ffi::{CStr, c_void};
 use std::io;
+use std::num::NonZeroUsize;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
 
@@ -22,6 +23,7 @@ use crate::session::{Desktop, Input};
 use crate::win::duplication::Duplication;
 
 type Handle = *mut c_void;
+type Visit = unsafe extern "system" fn(Handle, Handle, *const Rect, Handle) -> i32;
 
 const SEARCH_SYSTEM32: u32 = 0x800;
 
@@ -68,6 +70,7 @@ unsafe extern "system" {
         brush: Handle,
         flags: u32,
     ) -> i32;
+    fn EnumDisplayMonitors(dc: Handle, clip: *const Rect, visit: Visit, data: Handle) -> i32;
     fn SendInput(count: u32, inputs: *const RawInput, size: i32) -> u32;
 }
 
@@ -239,6 +242,47 @@ fn all_monitors() -> [i32; 4] {
     [0, 1, 2, 3].map(|i| GetSystemMetrics(SM_XVIRTUALSCREEN + i))
 }
 
+/// `RECT`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+/// The rectangle of each monitor, from left to right.
+fn monitors() -> Vec<Rect> {
+    unsafe extern "system" fn visit(_: Handle, _: Handle, place: *const Rect, list: Handle) -> i32 {
+        // SAFETY: Windows passes a rectangle, and the list from below.
+        unsafe { (*list.cast::<Vec<Rect>>()).push(*place) };
+        1
+    }
+    let mut list: Vec<Rect> = Vec::new();
+    // SAFETY: Windows calls `visit` only during the call, when `list` lives.
+    unsafe { EnumDisplayMonitors(null_mut(), std::ptr::null(), visit, (&raw mut list).cast()) };
+    list.sort_by_key(|place| (place.left, place.top));
+    list
+}
+
+/// The rectangle to show: one monitor, or all of them.
+fn shown_area(monitor: Option<NonZeroUsize>) -> Result<[i32; 4], Error> {
+    let Some(number) = monitor else {
+        return Ok(all_monitors());
+    };
+    let list = monitors();
+    let Some(place) = list.get(number.get() - 1) else {
+        return Err(Error::Monitor(number, list.len()));
+    };
+    Ok([
+        place.left,
+        place.top,
+        place.right - place.left,
+        place.bottom - place.top,
+    ])
+}
+
 /// A picture in memory that Windows can draw on.
 #[derive(Debug)]
 struct Canvas {
@@ -315,9 +359,11 @@ impl Drop for Canvas {
     }
 }
 
-/// The picture on all monitors.
+/// The picture on one monitor or on all of them.
 #[derive(Debug)]
 pub(crate) struct Screen {
+    /// The one to show, counted from the left, or all of them.
+    monitor: Option<NonZeroUsize>,
     area: [i32; 4],
     canvas: Canvas,
     /// The fast way to take pictures. Windows ends it when it shows the lock
@@ -331,9 +377,10 @@ pub(crate) struct Screen {
 }
 
 impl Screen {
-    pub(crate) fn new() -> Result<Self, Error> {
-        let area = all_monitors();
+    pub(crate) fn new(monitor: Option<NonZeroUsize>) -> Result<Self, Error> {
+        let area = shown_area(monitor)?;
         Ok(Self {
+            monitor,
             area,
             canvas: Canvas::new(area[2], area[3])?,
             duplication: None,
@@ -367,10 +414,14 @@ impl Desktop for Screen {
     /// While Windows hides the screen, as it does for the lock screen, it gives
     /// the last picture.
     fn look(&mut self) -> Result<bool, Error> {
-        if all_monitors() != self.area {
+        // A monitor that sleeps can be away for a while.
+        let Ok(area) = shown_area(self.monitor) else {
+            return Ok(false);
+        };
+        if area != self.area {
             *self = Self {
                 clipboard: self.clipboard,
-                ..Self::new()?
+                ..Self::new(self.monitor)?
             };
         }
         if let Some(duplication) = &mut self.duplication {
@@ -380,7 +431,7 @@ impl Desktop for Screen {
                 Err(_) => self.duplication = None,
             }
         } else if Instant::now() >= self.retry_at {
-            self.duplication = Duplication::new(self.area).ok();
+            self.duplication = Duplication::new(self.area, self.monitor.is_some()).ok();
             self.retry_at = Instant::now() + RETRY;
         }
         // The fast way starts with what changes next, so this is needed first.
@@ -421,7 +472,7 @@ impl Desktop for Screen {
     }
 
     fn send(&mut self, input: Input) {
-        send(input, self.size());
+        send(input, self.area);
     }
 
     fn copied(&mut self) -> bool {
@@ -540,9 +591,9 @@ fn cut_out(black: &[u8], white: &[u8], width: usize) -> (Vec<u8>, Vec<bool>) {
 
 /// Does what the viewer did. Windows ignores it while a window of an
 /// administrator is in front, and does not say so.
-fn send(input: Input, size: Size) {
+fn send(input: Input, area: [i32; 4]) {
     let inputs: Vec<RawInput> = match input {
-        Input::Pointer { x, y, before, now } => mouse(x, y, before, now, size)
+        Input::Pointer { x, y, before, now } => mouse([x, y], [before, now], area, all_monitors())
             .into_iter()
             .map(|mouse| RawInput {
                 kind: INPUT_MOUSE,
@@ -568,15 +619,19 @@ fn send(input: Input, size: Size) {
     unsafe { SendInput(count, inputs.as_ptr(), size) };
 }
 
-fn mouse(x: u16, y: u16, before: u8, now: u8, size: Size) -> Vec<RawMouse> {
+/// Points at a place in `area`, which is a part of `all`, and changes the
+/// buttons from `before` to `now`.
+fn mouse(at: [u16; 2], [before, now]: [u8; 2], area: [i32; 4], all: [i32; 4]) -> Vec<RawMouse> {
     // Windows wants 0 to 65535 across all monitors, and rounds down.
-    let scale = |at: u16, length: u16| {
-        let place = (u32::from(at) * 65536).div_ceil(length.into());
-        u16::try_from(place).unwrap_or(u16::MAX).into()
+    let scale = |i: usize| {
+        let place = i64::from(area[i]) - i64::from(all[i]) + i64::from(at[i]);
+        let length = i64::from(all[i + 2].max(1));
+        let place = (place * 65536 + length - 1) / length;
+        u16::try_from(place.max(0)).unwrap_or(u16::MAX).into()
     };
     let mut events = vec![RawMouse {
-        x: scale(x, size.width),
-        y: scale(y, size.height),
+        x: scale(0),
+        y: scale(1),
         flags: MOVE_ON_ALL_SCREENS,
         ..RawMouse::default()
     }];
@@ -643,10 +698,7 @@ fn keyboard(key: Key, down: bool) -> Vec<RawKey> {
 mod tests {
     use super::*;
 
-    const SIZE: Size = Size {
-        width: 1920,
-        height: 1080,
-    };
+    const ALL: [i32; 4] = [0, 0, 1920, 1080];
 
     #[cfg(target_pointer_width = "64")]
     #[test]
@@ -662,11 +714,28 @@ mod tests {
 
     #[test]
     fn takes_a_picture_of_the_screen() {
-        let mut screen = Screen::new().unwrap();
-        let size = screen.size();
-        assert!(screen.look().unwrap());
-        let pixels = usize::from(size.width) * usize::from(size.height);
-        assert_eq!(screen.pixels().len(), pixels * 4);
+        let list = monitors();
+        for number in 0..=list.len() {
+            let mut screen = Screen::new(NonZeroUsize::new(number)).unwrap();
+            let size = screen.size();
+            assert!(screen.look().unwrap());
+            let pixels = usize::from(size.width) * usize::from(size.height);
+            assert_eq!(screen.pixels().len(), pixels * 4);
+        }
+        let missing = Screen::new(NonZeroUsize::new(list.len() + 1));
+        assert!(matches!(missing, Err(Error::Monitor(..))));
+    }
+
+    #[test]
+    fn points_into_one_monitor() {
+        // Two monitors, the main one on the right.
+        let all = [-1920, -200, 4480, 1640];
+        let left = [-1920, 0, 1920, 1080];
+        for (x, y) in [(0, 0), (1, 1), (1919, 1079)] {
+            let event = mouse([x, y], [0, 0], left, all)[0];
+            assert_eq!(i64::from(event.x) * 4480 / 65536, i64::from(x));
+            assert_eq!(i64::from(event.y) * 1640 / 65536, i64::from(y) + 200);
+        }
     }
 
     #[test]
@@ -721,9 +790,9 @@ mod tests {
     #[test]
     fn every_pixel_can_be_pointed_at() {
         for width in [1, 2, 800, 1366, 1920, 5120, u16::MAX] {
-            let size = Size { width, height: 1 };
+            let all = [0, 0, width.into(), 1];
             for x in (0..width).step_by(7).chain([width - 1]) {
-                let place = i64::from(mouse(x, 0, 0, 0, size)[0].x);
+                let place = i64::from(mouse([x, 0], [0, 0], all, all)[0].x);
                 assert_eq!(place * i64::from(width) / 65536, x.into(), "{x} of {width}");
             }
         }
@@ -732,7 +801,7 @@ mod tests {
     #[test]
     fn buttons_are_pressed_and_released_once() {
         let flags = |before, now| -> Vec<u32> {
-            let events = mouse(0, 0, before, now, SIZE);
+            let events = mouse([0, 0], [before, now], ALL, ALL);
             events[1..].iter().map(|event| event.flags).collect()
         };
         assert_eq!(flags(0, 0b001), [0x0002]);

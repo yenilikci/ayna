@@ -3,6 +3,7 @@
 //! Everything here reads data from the network, so it has no `unsafe` code.
 
 use std::io::{self, Read, Write};
+use std::num::NonZeroUsize;
 
 use crate::areas::Area;
 use crate::clipboard;
@@ -33,6 +34,8 @@ pub(crate) enum Error {
     Security(u8),
     #[error("the viewer cannot encrypt with a certificate and a password")]
     Unencrypted,
+    #[error("there is no monitor {0}; this computer has {1}")]
+    Monitor(NonZeroUsize, usize),
     #[error("wrong password")]
     Password,
     #[error("the viewer asked for a pixel format that ayna does not support")]
