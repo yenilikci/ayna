@@ -4,6 +4,14 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.4.0] - 2027-01-01
+
+### Added
+
+- Text on the clipboard is shared in both directions, in any language.
+- `--monitor` shows only one monitor.
+- A sign on the screen says who is connected.
+
 ## [0.3.0] - 2027-01-01
 
 ### Added

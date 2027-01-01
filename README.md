@@ -15,6 +15,7 @@ cargo install --locked --git https://github.com/yenilikci/ayna
 ```sh
 ayna                    # only this computer can connect, at 127.0.0.1:5900
 ayna --listen 0.0.0.0   # other computers can connect, with a password
+ayna --monitor 1        # show only the first monitor from the left
 ```
 
 Press Ctrl+C to stop. To try it on the same computer, connect a VNC viewer such as [TigerVNC](https://tigervnc.org) in view-only mode:
@@ -35,7 +36,8 @@ Do not open the port to the internet: use a VPN there. ayna is young, and nobody
 
 ## What to expect
 
-- It shows all monitors as one picture with the mouse pointer, and takes the mouse and the keyboard.
+- It shows all monitors as one picture, or only the one you choose, with the mouse pointer. It takes the mouse and the keyboard.
+- While somebody is connected, a sign at the top of the main monitor says who. There is no option to hide it.
 - On the network, only viewers with TLS and the password come in (VeNCrypt with X509Plain, as in TigerVNC). There is no option to turn that off. Viewers that know only the old VNC password cannot connect.
 - **On `127.0.0.1` there is no password.** No other computer can connect there, but every program and user on this computer can. Do not run it on a computer you share.
 - One viewer at a time. A new one takes the place of the last one.
@@ -44,7 +46,7 @@ Do not open the port to the internet: use a VPN there. ayna is young, and nobody
 - Where Desktop Duplication does not work, such as with a turned monitor, it copies the whole screen each time. That took 45 to 65 ms on the same desktop, and a third of a CPU core.
 - Windows does not let a normal program show the lock screen or the administrator prompt (UAC), and ignores the viewer's mouse and keyboard while a window of an administrator is in front.
 - If the screen size changes, the viewer follows. One that cannot is disconnected and has to connect again.
-- The clipboard is not shared.
+- Text that you copy on one side can be pasted on the other, in any language. Files and pictures are not shared. Viewers that do not know the extended clipboard get only Western European letters. TigerVNC ignores more than 256 KB unless you raise its `MaxCutText`; ayna shares up to 10 MB.
 
 Viewers that send scan codes, as TigerVNC does, use the keyboard layout of this computer. For other viewers ayna types the character they send.
 
