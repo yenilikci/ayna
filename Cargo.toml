@@ -9,6 +9,7 @@ rust-version = "1.85"
 description = "A small VNC server for Windows, encrypted on the network"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/yenilikci/ayna"
+homepage = "https://yenilikci.github.io/ayna/"
 readme = "README.md"
 # Up to 5 each; categories must be crates.io slugs: https://crates.io/category_slugs
 keywords = ["vnc", "remote-desktop", "rfb", "screen-sharing", "windows"]

@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 
-A small VNC server for Windows, encrypted on the network
+A small VNC server for Windows, encrypted on the network. See it at [yenilikci.github.io/ayna](https://yenilikci.github.io/ayna/).
 
 ayna is young: expect rough edges, and please [report](https://github.com/yenilikci/ayna/issues) them.
 
