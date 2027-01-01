@@ -5,6 +5,7 @@
 use std::io::{self, Read, Write};
 
 use crate::areas::Area;
+use crate::clipboard;
 use crate::pixels::PixelFormat;
 use crate::zrle::Zrle;
 
@@ -124,8 +125,13 @@ pub(crate) enum Message {
         x: u16,
         y: u16,
     },
-    /// The clipboard: this many bytes follow the message.
     Clipboard {
+        /// Whether `data` is for [`clipboard::read`], or old text.
+        extended: bool,
+        data: Vec<u8>,
+    },
+    /// A clipboard that is too long to use: this many bytes follow.
+    LongClipboard {
         length: u32,
     },
 }
@@ -172,8 +178,18 @@ pub(crate) fn parse(data: &[u8]) -> Result<Option<(Message, usize)>, Error> {
         }
         [6, _, _, _, l3, l2, l1, l0, ..] => {
             // A negative length marks the extended format, but is still a length.
-            let length = i32::from_be_bytes([l3, l2, l1, l0]).unsigned_abs();
-            (Message::Clipboard { length }, 8)
+            let length = i32::from_be_bytes([l3, l2, l1, l0]);
+            let extended = length < 0;
+            let length = length.unsigned_abs();
+            let size = length as usize;
+            if size > clipboard::LONGEST {
+                return Ok(Some((Message::LongClipboard { length }, 8)));
+            }
+            let Some(content) = data.get(8..8 + size) else {
+                return Ok(None);
+            };
+            let data = content.to_vec();
+            (Message::Clipboard { extended, data }, 8 + size)
         }
         [255, 0, d1, d0, k3, k2, k1, k0, c3, c2, c1, c0, ..] => {
             let key = Message::Key {
@@ -380,8 +396,11 @@ mod tests {
                 },
             ),
             (
-                &[6, 0, 0, 0, 0, 0, 1, 0],
-                Message::Clipboard { length: 256 },
+                &[6, 0, 0, 0, 0, 0, 0, 2, 0x68, 0x69],
+                Message::Clipboard {
+                    extended: false,
+                    data: b"hi".into(),
+                },
             ),
             (
                 &[255, 0, 0, 1, 0, 0, 0, 0x61, 0, 0, 0, 0x1e],
@@ -412,11 +431,21 @@ mod tests {
     }
 
     #[test]
-    fn reads_the_length_of_an_extended_clipboard() {
-        let data = [6, 0, 0, 0, 0xff, 0xff, 0xff, 0xfc];
+    fn reads_both_kinds_of_clipboard() {
+        let mut message = vec![6, 0, 0, 0, 0xff, 0xff, 0xff, 0xfc, 1, 2, 3, 4, 5];
+        let data = vec![1, 2, 3, 4];
+        let extended = true;
         assert_eq!(
-            parse(&data).unwrap(),
-            Some((Message::Clipboard { length: 4 }, 8))
+            parse(&message).unwrap(),
+            Some((Message::Clipboard { extended, data }, 12))
+        );
+        assert_eq!(parse(&message[..11]).unwrap(), None);
+        // Not one byte of a long one has to be there.
+        message[4..8].copy_from_slice(&0x7fff_ffff_u32.to_be_bytes());
+        let length = 0x7fff_ffff;
+        assert_eq!(
+            parse(&message).unwrap(),
+            Some((Message::LongClipboard { length }, 8))
         );
     }
 

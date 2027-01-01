@@ -6,6 +6,7 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use crate::areas;
+use crate::clipboard::{self, News};
 use crate::guard::Guard;
 use crate::keys::{self, Key};
 use crate::pixels::PixelFormat;
@@ -50,6 +51,11 @@ pub(crate) trait Desktop {
     fn cursor(&mut self) -> Option<Cursor>;
     /// Does what the viewer did.
     fn send(&mut self, input: Input);
+    /// Whether somebody copied something on this computer since the last call.
+    fn copied(&mut self) -> bool;
+    /// The text on the clipboard, if there is any.
+    fn clipboard(&mut self) -> Option<String>;
+    fn set_clipboard(&mut self, text: &str);
 }
 
 /// Lets a viewer in, or not. Without a guard, anyone may come in.
@@ -116,7 +122,12 @@ fn exchange(
             used += length;
             match message {
                 Message::PixelFormat(format) => picture.set_format(format),
-                Message::Encodings(list) => picture.set_encodings(list),
+                Message::Encodings(list) => {
+                    picture.set_encodings(list);
+                    if picture.knows(clipboard::EXTENDED) {
+                        stream.write_all(&clipboard::capabilities())?;
+                    }
+                }
                 Message::UpdateRequest { incremental } => {
                     wanted = Some(incremental && wanted.unwrap_or(true));
                 }
@@ -133,10 +144,25 @@ fn exchange(
                         desktop,
                     );
                 }
-                Message::Clipboard { length } => skip = length as usize,
+                Message::Clipboard { extended, data } => {
+                    if let Some(answer) = paste(extended, &data, desktop)? {
+                        stream.write_all(&answer)?;
+                    }
+                }
+                Message::LongClipboard { length } => skip = length as usize,
             }
         }
         data.drain(..used);
+
+        if desktop.copied() {
+            let text = desktop.clipboard();
+            if picture.knows(clipboard::EXTENDED) {
+                stream.write_all(&clipboard::notify(text.is_some()))?;
+            } else if let Some(text) = text {
+                stream.write_all(&clipboard::old(&text))?;
+            }
+        }
+        stream.flush()?;
 
         let Some(incremental) = wanted else { continue };
         if Instant::now() < next_update {
@@ -149,6 +175,31 @@ fn exchange(
             wanted = None;
         }
     }
+}
+
+/// Does what a clipboard message says. Returns the answer, if it needs one.
+fn paste(
+    extended: bool,
+    data: &[u8],
+    desktop: &mut impl Desktop,
+) -> Result<Option<Vec<u8>>, Error> {
+    if !extended {
+        desktop.set_clipboard(&clipboard::read_old(data));
+        return Ok(None);
+    }
+    Ok(match clipboard::read(data) {
+        Some(News::Available) => Some(clipboard::request()),
+        Some(News::Asked) => Some(clipboard::notify(desktop.clipboard().is_some())),
+        Some(News::Wanted) => match desktop.clipboard() {
+            Some(text) => Some(clipboard::provide(&text)?),
+            None => None,
+        },
+        Some(News::Text(text)) => {
+            desktop.set_clipboard(&text);
+            None
+        }
+        None => None,
+    })
 }
 
 /// What the viewer knows about the screen, and how it wants to hear more.
@@ -328,6 +379,8 @@ mod tests {
         Colour(u8),
         Cursor(Cursor),
         Size(Size),
+        /// Somebody copies this.
+        Copy(&'static str),
     }
 
     /// A viewer connected over TCP to a screen that changes as `changes` says.
@@ -339,28 +392,42 @@ mod tests {
     }
 
     struct Painting {
+        changed: bool,
         frame: Vec<u8>,
         cursor: Option<Cursor>,
         size: Size,
+        clipboard: Option<String>,
+        copied: bool,
         changes: Receiver<Change>,
         inputs: Sender<Input>,
     }
 
-    impl Desktop for Painting {
-        fn look(&mut self) -> Result<bool, Error> {
-            let mut changed = false;
+    impl Painting {
+        fn notice(&mut self) {
             for change in self.changes.try_iter() {
                 match change {
-                    Change::Colour(colour) => self.frame.fill(colour),
-                    Change::Cursor(cursor) => {
-                        self.cursor = Some(cursor);
-                        continue;
+                    Change::Colour(colour) => {
+                        self.frame.fill(colour);
+                        self.changed = true;
                     }
-                    Change::Size(size) => self.size = size,
+                    Change::Cursor(cursor) => self.cursor = Some(cursor),
+                    Change::Size(size) => {
+                        self.size = size;
+                        self.changed = true;
+                    }
+                    Change::Copy(text) => {
+                        self.clipboard = Some(text.into());
+                        self.copied = true;
+                    }
                 }
-                changed = true;
             }
-            Ok(changed)
+        }
+    }
+
+    impl Desktop for Painting {
+        fn look(&mut self) -> Result<bool, Error> {
+            self.notice();
+            Ok(std::mem::take(&mut self.changed))
         }
 
         fn size(&self) -> Size {
@@ -378,6 +445,19 @@ mod tests {
         fn send(&mut self, input: Input) {
             self.inputs.send(input).unwrap();
         }
+
+        fn copied(&mut self) -> bool {
+            self.notice();
+            std::mem::take(&mut self.copied)
+        }
+
+        fn clipboard(&mut self) -> Option<String> {
+            self.clipboard.clone()
+        }
+
+        fn set_clipboard(&mut self, text: &str) {
+            self.clipboard = Some(text.into());
+        }
     }
 
     fn connect() -> Viewer {
@@ -388,9 +468,12 @@ mod tests {
         let (input_sender, inputs) = channel();
         let (change_sender, changes) = channel();
         let mut desktop = Painting {
+            changed: false,
             frame: vec![7; 4 * 2 * 4],
             cursor: None,
             size: SIZE,
+            clipboard: None,
+            copied: false,
             changes,
             inputs: input_sender,
         };
@@ -512,6 +595,46 @@ mod tests {
         viewer.send(&FULL_UPDATE);
         let end = viewer.session.join().unwrap();
         assert!(matches!(end, Err(Error::ScreenSize)));
+    }
+
+    #[test]
+    fn shares_the_clipboard_in_both_directions() {
+        // The same messages, as the viewer sends them.
+        let from_viewer = |mut message: Vec<u8>| {
+            message[0] = 6;
+            message
+        };
+        let mut viewer = connect();
+        viewer.send(&[2, 0, 0, 1, 0xc0, 0xa1, 0xe5, 0xce]);
+        let hello: [u8; 16] = viewer.read();
+        assert_eq!(hello[..], clipboard::capabilities());
+
+        viewer.changes.send(Change::Copy("ışık")).unwrap();
+        let news: [u8; 12] = viewer.read();
+        assert_eq!(news[..], clipboard::notify(true));
+        viewer.send(&from_viewer(clipboard::request()));
+        let expected = clipboard::provide("ışık").unwrap();
+        let mut text = vec![0; expected.len()];
+        viewer.stream.read_exact(&mut text).unwrap();
+        assert_eq!(text, expected);
+
+        viewer.send(&from_viewer(clipboard::notify(true)));
+        let question: [u8; 12] = viewer.read();
+        assert_eq!(question[..], clipboard::request());
+        let given = clipboard::provide("gölge").unwrap();
+        viewer.send(&from_viewer(given.clone()));
+        viewer.send(&from_viewer(clipboard::request()));
+        let mut text = vec![0; given.len()];
+        viewer.stream.read_exact(&mut text).unwrap();
+        assert_eq!(text, given);
+    }
+
+    #[test]
+    fn shares_the_clipboard_with_an_old_viewer() {
+        let mut viewer = connect();
+        viewer.changes.send(Change::Copy("aşk")).unwrap();
+        let text: [u8; 11] = viewer.read();
+        assert_eq!(text, *b"\x03\0\0\0\0\0\0\x03a?k");
     }
 
     #[test]

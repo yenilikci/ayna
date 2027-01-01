@@ -7,6 +7,7 @@
     reason = "only Windows can show the screen and press keys"
 )]
 
+mod clipboard;
 pub(crate) mod crypto;
 mod duplication;
 
@@ -325,6 +326,8 @@ pub(crate) struct Screen {
     retry_at: Instant,
     /// The pointer that was seen last. Null is a hidden one.
     cursor: Option<Handle>,
+    /// The version of the clipboard that was seen last.
+    clipboard: u32,
 }
 
 impl Screen {
@@ -336,6 +339,7 @@ impl Screen {
             duplication: None,
             retry_at: Instant::now(),
             cursor: None,
+            clipboard: clipboard::version(),
         })
     }
 
@@ -364,7 +368,10 @@ impl Desktop for Screen {
     /// the last picture.
     fn look(&mut self) -> Result<bool, Error> {
         if all_monitors() != self.area {
-            *self = Self::new()?;
+            *self = Self {
+                clipboard: self.clipboard,
+                ..Self::new()?
+            };
         }
         if let Some(duplication) = &mut self.duplication {
             let size = self.canvas.size;
@@ -415,6 +422,21 @@ impl Desktop for Screen {
 
     fn send(&mut self, input: Input) {
         send(input, self.size());
+    }
+
+    fn copied(&mut self) -> bool {
+        let version = clipboard::version();
+        std::mem::replace(&mut self.clipboard, version) != version
+    }
+
+    fn clipboard(&mut self) -> Option<String> {
+        clipboard::text()
+    }
+
+    fn set_clipboard(&mut self, text: &str) {
+        clipboard::set_text(text);
+        // The viewer knows this one.
+        self.clipboard = clipboard::version();
     }
 }
 

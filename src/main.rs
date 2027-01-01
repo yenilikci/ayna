@@ -4,6 +4,7 @@
 compile_error!("ayna runs only on Windows");
 
 mod areas;
+mod clipboard;
 mod guard;
 mod keys;
 mod password;

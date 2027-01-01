@@ -159,6 +159,16 @@ mod tests {
         }
 
         fn send(&mut self, _: Input) {}
+
+        fn copied(&mut self) -> bool {
+            false
+        }
+
+        fn clipboard(&mut self) -> Option<String> {
+            None
+        }
+
+        fn set_clipboard(&mut self, _: &str) {}
     }
 
     fn start() -> SocketAddr {
