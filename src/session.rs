@@ -37,8 +37,8 @@ pub(crate) enum Input {
 
 /// The computer that is shown.
 pub(crate) trait Desktop {
-    /// Fills `frame` with the pixels on the screen now.
-    fn grab(&mut self, frame: &mut Vec<u8>) -> Result<(), Error>;
+    /// Fills `frame` with the pixels on the screen now, and returns its size.
+    fn grab(&mut self, frame: &mut Vec<u8>) -> Result<Size, Error>;
     /// How the mouse pointer looks, if that changed since the last call.
     fn cursor(&mut self) -> Option<Cursor>;
     /// Does what the viewer did.
@@ -112,8 +112,8 @@ fn exchange(
                 } => held.key(down, keysym, scan_code, desktop),
                 Message::Pointer { buttons, x, y } => {
                     held.pointer(
-                        x.min(size.width - 1),
-                        y.min(size.height - 1),
+                        x.min(picture.size.width - 1),
+                        y.min(picture.size.height - 1),
                         buttons,
                         desktop,
                     );
@@ -191,11 +191,20 @@ impl Picture {
         incremental: bool,
         desktop: &mut impl Desktop,
     ) -> Result<Option<Vec<u8>>, Error> {
-        desktop.grab(&mut self.frame)?;
+        let size = desktop.grab(&mut self.frame)?;
         if !incremental {
             self.shown.clear();
         }
         let mut update = Update::new();
+        if size != self.size {
+            if !self.knows(rfb::NEW_SIZE) {
+                return Err(Error::ScreenSize);
+            }
+            self.size = size;
+            self.shown.clear();
+            update.new_size(size);
+            return Ok(update.finish());
+        }
         if std::mem::take(&mut self.offer_raw_keys) {
             update.offer_raw_keys();
         }
@@ -290,6 +299,7 @@ mod tests {
         /// Every byte of every pixel gets this value.
         Colour(u8),
         Cursor(Cursor),
+        Size(Size),
     }
 
     /// A viewer connected over TCP to a screen that changes as `changes` says.
@@ -303,21 +313,24 @@ mod tests {
     struct Painting {
         colour: u8,
         cursor: Option<Cursor>,
+        size: Size,
         changes: Receiver<Change>,
         inputs: Sender<Input>,
     }
 
     impl Desktop for Painting {
-        fn grab(&mut self, frame: &mut Vec<u8>) -> Result<(), Error> {
+        fn grab(&mut self, frame: &mut Vec<u8>) -> Result<Size, Error> {
             for change in self.changes.try_iter() {
                 match change {
                     Change::Colour(colour) => self.colour = colour,
                     Change::Cursor(cursor) => self.cursor = Some(cursor),
+                    Change::Size(size) => self.size = size,
                 }
             }
             frame.clear();
-            frame.resize(4 * 2 * 4, self.colour);
-            Ok(())
+            let pixels = usize::from(self.size.width) * usize::from(self.size.height);
+            frame.resize(pixels * 4, self.colour);
+            Ok(self.size)
         }
 
         fn cursor(&mut self) -> Option<Cursor> {
@@ -339,6 +352,7 @@ mod tests {
         let mut desktop = Painting {
             colour: 7,
             cursor: None,
+            size: SIZE,
             changes,
             inputs: input_sender,
         };
@@ -431,6 +445,35 @@ mod tests {
         let second: [u8; 4 + 12 + 5] = viewer.read();
         assert_eq!(second[3], 1);
         assert_eq!(second[16..], [1, 2, 3, 0, 0x80]);
+    }
+
+    #[test]
+    fn follows_a_new_screen_size_if_the_viewer_can() {
+        // As many pixels as before, in another shape.
+        let size = Size {
+            width: 2,
+            height: 4,
+        };
+        let mut viewer = connect();
+        viewer.send(&[2, 0, 0, 1, 0xff, 0xff, 0xff, 0x21]);
+        viewer.send(&FULL_UPDATE);
+        let _: [u8; 4 + 12 + 32] = viewer.read();
+        viewer.changes.send(Change::Size(size)).unwrap();
+        viewer.send(&CHANGES);
+        let told: [u8; 16] = viewer.read();
+        assert_eq!(
+            told,
+            [0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 4, 0xff, 0xff, 0xff, 0x21]
+        );
+        viewer.send(&CHANGES);
+        let all: [u8; 4 + 12 + 32] = viewer.read();
+        assert_eq!(all[4..12], [0, 0, 0, 0, 0, 2, 0, 4]);
+
+        let mut viewer = connect();
+        viewer.changes.send(Change::Size(size)).unwrap();
+        viewer.send(&FULL_UPDATE);
+        let end = viewer.session.join().unwrap();
+        assert!(matches!(end, Err(Error::ScreenSize)));
     }
 
     #[test]

@@ -18,6 +18,9 @@ pub(crate) const RAW_KEYS: i32 = -258;
 /// Tells the client how the mouse pointer looks.
 pub(crate) const CURSOR: i32 = -239;
 
+/// Tells the client that the screen has a new size.
+pub(crate) const NEW_SIZE: i32 = -223;
+
 /// Why a session ended early.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -31,7 +34,7 @@ pub(crate) enum Error {
     PixelFormat,
     #[error("the viewer sent a message of unknown type {0}")]
     Message(u8),
-    #[error("the screen size changed; connect again")]
+    #[error("the screen size changed, and the viewer cannot follow; connect again")]
     ScreenSize,
 }
 
@@ -206,6 +209,11 @@ impl Update {
     /// Tells the client that it can send scan codes.
     pub(crate) fn offer_raw_keys(&mut self) {
         self.part(Area::default(), RAW_KEYS);
+    }
+
+    /// Tells the client that the screen has a new size. Nothing may follow it.
+    pub(crate) fn new_size(&mut self, size: Size) {
+        self.part(Area { x: 0, y: 0, size }, NEW_SIZE);
     }
 
     /// Tells the client to draw the mouse pointer, and how.

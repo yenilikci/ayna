@@ -286,9 +286,9 @@ impl Screen {
 impl Desktop for Screen {
     /// While Windows hides the screen, as it does for the lock screen, it gives
     /// the last picture.
-    fn grab(&mut self, frame: &mut Vec<u8>) -> Result<(), Error> {
+    fn grab(&mut self, frame: &mut Vec<u8>) -> Result<Size, Error> {
         if all_monitors() != self.area {
-            return Err(Error::ScreenSize);
+            *self = Self::new()?;
         }
         let [left, top, width, height] = self.area;
         let screen = GetDC(null_mut());
@@ -307,7 +307,7 @@ impl Desktop for Screen {
         ReleaseDC(null_mut(), screen);
         frame.clear();
         frame.extend_from_slice(self.canvas.pixels());
-        Ok(())
+        Ok(self.size())
     }
 
     fn cursor(&mut self) -> Option<Cursor> {
