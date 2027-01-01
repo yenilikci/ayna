@@ -1,11 +1,13 @@
 //! Takes connections, and decides which viewer sees the screen.
 
 use std::fmt::Display;
+use std::io::ErrorKind;
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use crate::guard::Guard;
 use crate::rfb::Error;
 use crate::session::{self, Desktop};
 
@@ -14,17 +16,26 @@ use crate::session::{self, Desktop};
 const WAITING_PER_ADDRESS: usize = 4;
 const WAITING: usize = 32;
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Server {
+    /// Decides who may come in. Without one, everybody may.
+    guard: Option<Guard>,
     /// The addresses of the viewers that are not in yet.
     waiting: Mutex<Vec<IpAddr>>,
-    /// The connection of the viewer that came in last.
+    /// The socket of the viewer that came in last.
     newest: Mutex<Option<Arc<TcpStream>>>,
     /// Held by the viewer that sees the screen.
     screen: Mutex<()>,
 }
 
 impl Server {
+    pub(crate) fn new(guard: Option<Guard>) -> Self {
+        Self {
+            guard,
+            ..Self::default()
+        }
+    }
+
     /// Takes connections forever. `open` makes the screen for one viewer.
     pub(crate) fn run<D: Desktop + 'static>(
         self,
@@ -35,7 +46,7 @@ impl Server {
         loop {
             // A viewer that is gone already is an error here. It is not the last one.
             let (stream, viewer) = match listener.accept() {
-                Ok(connection) => connection,
+                Ok(accepted) => accepted,
                 Err(err) => {
                     eprintln!("error: {err}");
                     thread::sleep(Duration::from_millis(100));
@@ -51,6 +62,9 @@ impl Server {
                 // An error ends this session, not the server.
                 match this.receive(stream, viewer.ip(), &viewer, open) {
                     Ok(()) => println!("{viewer} left"),
+                    Err(Error::Io(err)) if err.kind() == ErrorKind::UnexpectedEof => {
+                        println!("{viewer} left before it was in");
+                    }
                     Err(err) => println!("{viewer} was disconnected: {err}"),
                 }
             });
@@ -86,24 +100,24 @@ impl Server {
         name: &impl Display,
         open: fn() -> Result<D, Error>,
     ) -> Result<(), Error> {
-        let connection = stream.try_clone().map(Arc::new);
-        let wire = session::admit(stream);
+        let socket = stream.try_clone().map(Arc::new);
+        let connection = session::admit(stream, self.guard.as_ref());
         self.stop_waiting(address);
-        let (connection, wire) = (connection?, wire?);
+        let (socket, connection) = (socket?, connection?);
 
         println!("{name} connected");
-        // The last one may be a dead connection of the same person, so it has to go.
-        let last = lock(&self.newest).replace(Arc::clone(&connection));
+        // The last one may be a dead socket of the same person, so it has to go.
+        let last = lock(&self.newest).replace(Arc::clone(&socket));
         if let Some(last) = last {
             // This fails if it is gone already.
             let _ = last.shutdown(Shutdown::Both);
         }
         let screen = lock(&self.screen);
         let result =
-            open().and_then(|mut desktop| session::serve(wire, desktop.size(), &mut desktop));
+            open().and_then(|mut desktop| session::serve(connection, desktop.size(), &mut desktop));
         drop(screen);
-        // `newest` still has the connection, which would keep it open.
-        let _ = connection.shutdown(Shutdown::Both);
+        // `newest` still has the socket, which would keep it open.
+        let _ = socket.shutdown(Shutdown::Both);
         result
     }
 }
@@ -170,12 +184,12 @@ mod tests {
         stream
     }
 
-    /// Whether the other side closed the connection.
+    /// Whether the other side closed the socket.
     fn is_closed(stream: &mut TcpStream) -> bool {
         match stream.read(&mut [0; 64]) {
             Ok(count) => count == 0,
-            // Closing with unread data resets the connection.
-            Err(err) => err.kind() != std::io::ErrorKind::TimedOut,
+            // Closing with unread data resets the socket.
+            Err(err) => err.kind() != ErrorKind::TimedOut,
         }
     }
 

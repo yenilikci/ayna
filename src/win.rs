@@ -7,7 +7,6 @@
     reason = "only Windows can show the screen and press keys"
 )]
 
-#[cfg_attr(not(test), expect(dead_code, reason = "the next change uses it"))]
 pub(crate) mod crypto;
 mod duplication;
 

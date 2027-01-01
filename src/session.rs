@@ -6,10 +6,11 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use crate::areas;
+use crate::guard::Guard;
 use crate::keys::{self, Key};
 use crate::pixels::PixelFormat;
 use crate::rfb::{self, Cursor, Error, Message, Size, Update};
-use crate::wire::Wire;
+use crate::wire::{Connection, Wire};
 use crate::zrle::Zrle;
 
 /// The shortest time between two updates.
@@ -51,28 +52,35 @@ pub(crate) trait Desktop {
     fn send(&mut self, input: Input);
 }
 
-/// Lets a viewer in, or not.
-pub(crate) fn admit(stream: TcpStream) -> Result<Wire, Error> {
+/// Lets a viewer in, or not. Without a guard, anyone may come in.
+pub(crate) fn admit(stream: TcpStream, guard: Option<&Guard>) -> Result<Connection, Error> {
     let mut wire = Wire::new(stream, ENTRY)?;
     let minor = rfb::agree_on_version(&mut wire)?;
+    if let Some(guard) = guard {
+        return Ok(Connection::Encrypted(Box::new(guard.admit(wire, minor)?)));
+    }
     rfb::admit_anyone(&mut wire, minor)?;
-    Ok(wire)
+    Ok(Connection::Open(wire))
 }
 
 /// Serves one viewer until it leaves.
-pub(crate) fn serve(mut wire: Wire, size: Size, desktop: &mut impl Desktop) -> Result<(), Error> {
-    rfb::start(&mut wire, size)?;
-    wire.keep(POLL)?;
+pub(crate) fn serve(
+    mut connection: Connection,
+    size: Size,
+    desktop: &mut impl Desktop,
+) -> Result<(), Error> {
+    rfb::start(&mut connection, size)?;
+    connection.keep(POLL)?;
 
     let mut held = Held::default();
-    let result = exchange(&mut wire, size, desktop, &mut held);
+    let result = exchange(&mut connection, size, desktop, &mut held);
     // Whatever ended the session, leave no key or button pressed.
     held.release(desktop);
     result
 }
 
 fn exchange(
-    stream: &mut Wire,
+    stream: &mut Connection,
     size: Size,
     desktop: &mut impl Desktop,
     held: &mut Held,
@@ -137,6 +145,7 @@ fn exchange(
         next_update = Instant::now() + UPDATE_INTERVAL;
         if let Some(update) = picture.update(incremental, desktop)? {
             stream.write_all(&update)?;
+            stream.flush()?;
             wanted = None;
         }
     }
@@ -385,7 +394,7 @@ mod tests {
             changes,
             inputs: input_sender,
         };
-        let session = thread::spawn(move || serve(admit(server)?, SIZE, &mut desktop));
+        let session = thread::spawn(move || serve(admit(server, None)?, SIZE, &mut desktop));
         stream.write_all(b"RFB 003.008\n\x01\x01").unwrap();
         stream.read_exact(&mut [0; 12 + 2 + 4 + 28]).unwrap();
         Viewer {

@@ -30,6 +30,10 @@ pub(crate) enum Error {
     Version,
     #[error("the viewer asked for security type {0}, which was not offered")]
     Security(u8),
+    #[error("the viewer cannot encrypt with a certificate and a password")]
+    Unencrypted,
+    #[error("wrong password")]
+    Password,
     #[error("the viewer asked for a pixel format that ayna does not support")]
     PixelFormat,
     #[error("the viewer sent a message of unknown type {0}")]
@@ -97,6 +101,7 @@ pub(crate) fn start(stream: &mut (impl Read + Write), size: Size) -> Result<(), 
     init.extend(4_u32.to_be_bytes());
     init.extend(b"ayna");
     stream.write_all(&init)?;
+    stream.flush()?;
     Ok(())
 }
 

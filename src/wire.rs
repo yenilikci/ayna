@@ -4,6 +4,8 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+use schannel::tls_stream::TlsStream;
+
 /// A viewer that does not take an update for this long is gone.
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -52,6 +54,47 @@ impl Write for Wire {
 
     fn flush(&mut self) -> io::Result<()> {
         self.stream.flush()
+    }
+}
+
+/// The connection to a viewer that is in.
+pub(crate) enum Connection {
+    Open(Wire),
+    Encrypted(Box<TlsStream<Wire>>),
+}
+
+impl Connection {
+    /// See [`Wire::keep`].
+    pub(crate) fn keep(&mut self, poll: Duration) -> io::Result<()> {
+        match self {
+            Self::Open(wire) => wire.keep(poll),
+            Self::Encrypted(stream) => stream.get_mut().keep(poll),
+        }
+    }
+}
+
+impl Read for Connection {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Open(wire) => wire.read(buffer),
+            Self::Encrypted(stream) => stream.read(buffer),
+        }
+    }
+}
+
+impl Write for Connection {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Open(wire) => wire.write(data),
+            Self::Encrypted(stream) => stream.write(data),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Open(wire) => wire.flush(),
+            Self::Encrypted(stream) => stream.flush(),
+        }
     }
 }
 
