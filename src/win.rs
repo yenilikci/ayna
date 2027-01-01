@@ -426,6 +426,9 @@ impl Desktop for Screen {
     /// While Windows hides the screen, as it does for the lock screen, it gives
     /// the last picture.
     fn look(&mut self) -> Result<bool, Error> {
+        if self.sign.as_ref().is_some_and(|sign| !sign.is_visible()) {
+            return Err(io::Error::other("somebody closed the sign on the screen").into());
+        }
         // A monitor that sleeps can be away for a while.
         let Ok(area) = shown_area(self.monitor) else {
             return Ok(false);

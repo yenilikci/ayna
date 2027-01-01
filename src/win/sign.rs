@@ -51,6 +51,7 @@ unsafe extern "system" {
     safe fn DestroyWindow(window: Handle) -> i32;
     safe fn GetDpiForSystem() -> u32;
     safe fn SetLayeredWindowAttributes(window: Handle, colour: u32, alpha: u8, flags: u32) -> i32;
+    safe fn IsWindowVisible(window: Handle) -> i32;
     safe fn ShowWindow(window: Handle, how: i32) -> i32;
     fn SendMessageW(window: Handle, kind: u32, first: usize, second: isize) -> isize;
     fn GetMessageW(event: *mut Event, window: Handle, from: u32, to: u32) -> i32;
@@ -91,6 +92,7 @@ pub(super) struct Sign {
     /// The thread that owns the window, which Windows needs for its messages.
     thread: Option<JoinHandle<()>>,
     id: u32,
+    window: Handle,
 }
 
 impl Sign {
@@ -99,11 +101,17 @@ impl Sign {
         let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
         let (sender, ready) = channel();
         let thread = thread::Builder::new().spawn(move || run(&text, &sender))?;
-        let id = ready.recv().map_err(io::Error::other)??;
+        let (id, window) = ready.recv().map_err(io::Error::other)??;
         Ok(Self {
             thread: Some(thread),
             id,
+            window: window as Handle,
         })
+    }
+
+    /// Whether it is still there. Other programs can close or hide it.
+    pub(super) fn is_visible(&self) -> bool {
+        IsWindowVisible(self.window) != 0
     }
 }
 
@@ -118,8 +126,8 @@ impl Drop for Sign {
 }
 
 /// Makes the window and keeps it until the thread is told to quit. `text` ends
-/// with a zero.
-fn run(text: &[u16], ready: &Sender<io::Result<u32>>) {
+/// with a zero. Tells `ready` the thread and the window.
+fn run(text: &[u16], ready: &Sender<io::Result<(u32, usize)>>) {
     let font = make_font();
     let window = make_window(text, font);
     if window.is_null() {
@@ -130,7 +138,8 @@ fn run(text: &[u16], ready: &Sender<io::Result<u32>>) {
     SetLayeredWindowAttributes(window, 0, 230, USE_ALPHA);
     ShowWindow(window, SHOW_WITHOUT_FOCUS);
     // The thread has had a queue for messages since it has a window.
-    if ready.send(Ok(GetCurrentThreadId())).is_ok() {
+    let names = (GetCurrentThreadId(), window as usize);
+    if ready.send(Ok(names)).is_ok() {
         let mut event = Event {
             window: null_mut(),
             kind: 0,
@@ -230,9 +239,14 @@ mod tests {
         let is_there = || unsafe { !FindWindowW(std::ptr::null(), wide.as_ptr()).is_null() };
         assert!(!is_there());
         let sign = Sign::show(&text).unwrap();
-        assert!(is_there());
+        assert!(is_there() && sign.is_visible());
         drop(sign);
         assert!(!is_there());
+
+        let sign = Sign::show(&text).unwrap();
+        // SAFETY: closing needs no data.
+        unsafe { SendMessageW(sign.window, 0x10, 0, 0) };
+        assert!(!sign.is_visible());
     }
 
     #[cfg(target_pointer_width = "64")]
