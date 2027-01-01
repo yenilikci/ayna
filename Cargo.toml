@@ -19,7 +19,8 @@ include = ["src/**", "tests/**", "build.rs", "LICENSE-*", "README.md", "CHANGELO
 publish = false
 
 [dependencies]
-clap = { version = "4.6.10", features = ["derive"] }
+# No colour: it needs windows-sys, which the GNU toolchain cannot build without binutils.
+clap = { version = "4.6.10", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 thiserror = "2.0.21"
 
 [lints.rust]
