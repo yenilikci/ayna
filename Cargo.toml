@@ -1,6 +1,6 @@
 [package]
 name = "ayna"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 # Oldest Rust this crate supports; scripts/check.sh checks it. 1.85 is the first with
 # edition 2024. Raise it only when you need a newer feature: the resolver
