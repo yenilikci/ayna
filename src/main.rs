@@ -18,6 +18,7 @@ use std::process::ExitCode;
 use clap::Parser;
 
 use crate::rfb::Error;
+use crate::session::Desktop as _;
 use crate::win::Screen;
 
 /// A small VNC server for Windows that only this computer can reach

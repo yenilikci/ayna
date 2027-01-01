@@ -24,6 +24,15 @@ impl Area {
             .take(self.size.height.into())
             .map(move |row| &row[start..end])
     }
+
+    /// Copies this area from one frame to another. Both are `width` pixels wide.
+    pub(crate) fn copy(self, from: &[u8], to: &mut [u8], width: u16) {
+        let row = usize::from(width) * 4;
+        let first = usize::from(self.y) * row + usize::from(self.x) * 4;
+        for (start, pixels) in (first..).step_by(row).zip(self.rows(from, width)) {
+            to[start..start + pixels.len()].copy_from_slice(pixels);
+        }
+    }
 }
 
 /// Finds where `new` differs from `old`: whole tiles, joined from left to right.
@@ -120,5 +129,19 @@ mod tests {
         let frame: Vec<u8> = (0..3 * 2).flat_map(|pixel| [pixel; 4]).collect();
         let rows: Vec<_> = area(1, 1, 2, 1).rows(&frame, 3).collect();
         assert_eq!(rows, [[4, 4, 4, 4, 5, 5, 5, 5]]);
+    }
+
+    #[test]
+    fn copies_what_changed() {
+        let old = vec![0; 200 * 100 * 4];
+        let mut new = old.clone();
+        for (x, y) in [(70, 3), (199, 99)] {
+            new[(y * 200 + x) * 4] = 1;
+        }
+        let mut copy = old.clone();
+        for area in changed(&old, &new, SIZE) {
+            area.copy(&new, &mut copy, 200);
+        }
+        assert!(copy == new);
     }
 }

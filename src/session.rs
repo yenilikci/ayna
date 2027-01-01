@@ -37,8 +37,13 @@ pub(crate) enum Input {
 
 /// The computer that is shown.
 pub(crate) trait Desktop {
-    /// Fills `frame` with the pixels on the screen now, and returns its size.
-    fn grab(&mut self, frame: &mut Vec<u8>) -> Result<Size, Error>;
+    /// Takes a new picture of the screen. Returns `false` if it is surely the
+    /// same as the last one.
+    fn look(&mut self) -> Result<bool, Error>;
+    /// The size of the last picture.
+    fn size(&self) -> Size;
+    /// The pixels of the last picture.
+    fn pixels(&self) -> &[u8];
     /// How the mouse pointer looks, if that changed since the last call.
     fn cursor(&mut self) -> Option<Cursor>;
     /// Does what the viewer did.
@@ -141,7 +146,8 @@ struct Picture {
     size: Size,
     /// The pixels the viewer has. Empty if it needs all of them.
     shown: Vec<u8>,
-    frame: Vec<u8>,
+    /// Set if the screen can differ from `shown`.
+    behind: bool,
     format: PixelFormat,
     /// What the viewer understands.
     encodings: Vec<i32>,
@@ -158,7 +164,7 @@ impl Picture {
         Self {
             size,
             shown: Vec::new(),
-            frame: Vec::new(),
+            behind: true,
             format: PixelFormat::NATIVE,
             encodings: Vec::new(),
             zrle: Zrle::new(),
@@ -191,7 +197,8 @@ impl Picture {
         incremental: bool,
         desktop: &mut impl Desktop,
     ) -> Result<Option<Vec<u8>>, Error> {
-        let size = desktop.grab(&mut self.frame)?;
+        self.behind |= desktop.look()?;
+        let size = desktop.size();
         if !incremental {
             self.shown.clear();
         }
@@ -215,16 +222,26 @@ impl Picture {
         if std::mem::take(&mut self.send_cursor) {
             update.cursor(&self.cursor, self.format);
         }
-        let width = self.size.width;
-        for area in areas::changed(&self.shown, &self.frame, self.size) {
-            if self.knows(rfb::ZRLE) {
-                update.zrle(area, &self.frame, width, self.format, &mut self.zrle)?;
-            } else {
-                update.raw(area, &self.frame, width, self.format);
-            }
+        if self.behind || self.shown.is_empty() {
+            self.add_changes(desktop.pixels(), &mut update)?;
+            self.behind = false;
         }
-        std::mem::swap(&mut self.frame, &mut self.shown);
         Ok(update.finish())
+    }
+
+    fn add_changes(&mut self, frame: &[u8], update: &mut Update) -> Result<(), Error> {
+        let width = self.size.width;
+        let areas = areas::changed(&self.shown, frame, self.size);
+        self.shown.resize(frame.len(), 0);
+        for area in areas {
+            if self.knows(rfb::ZRLE) {
+                update.zrle(area, frame, width, self.format, &mut self.zrle)?;
+            } else {
+                update.raw(area, frame, width, self.format);
+            }
+            area.copy(frame, &mut self.shown, width);
+        }
+        Ok(())
     }
 }
 
@@ -311,7 +328,7 @@ mod tests {
     }
 
     struct Painting {
-        colour: u8,
+        frame: Vec<u8>,
         cursor: Option<Cursor>,
         size: Size,
         changes: Receiver<Change>,
@@ -319,18 +336,28 @@ mod tests {
     }
 
     impl Desktop for Painting {
-        fn grab(&mut self, frame: &mut Vec<u8>) -> Result<Size, Error> {
+        fn look(&mut self) -> Result<bool, Error> {
+            let mut changed = false;
             for change in self.changes.try_iter() {
                 match change {
-                    Change::Colour(colour) => self.colour = colour,
-                    Change::Cursor(cursor) => self.cursor = Some(cursor),
+                    Change::Colour(colour) => self.frame.fill(colour),
+                    Change::Cursor(cursor) => {
+                        self.cursor = Some(cursor);
+                        continue;
+                    }
                     Change::Size(size) => self.size = size,
                 }
+                changed = true;
             }
-            frame.clear();
-            let pixels = usize::from(self.size.width) * usize::from(self.size.height);
-            frame.resize(pixels * 4, self.colour);
-            Ok(self.size)
+            Ok(changed)
+        }
+
+        fn size(&self) -> Size {
+            self.size
+        }
+
+        fn pixels(&self) -> &[u8] {
+            &self.frame
         }
 
         fn cursor(&mut self) -> Option<Cursor> {
@@ -350,7 +377,7 @@ mod tests {
         let (input_sender, inputs) = channel();
         let (change_sender, changes) = channel();
         let mut desktop = Painting {
-            colour: 7,
+            frame: vec![7; 4 * 2 * 4],
             cursor: None,
             size: SIZE,
             changes,

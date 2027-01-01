@@ -277,16 +277,12 @@ impl Screen {
             cursor: None,
         })
     }
-
-    pub(crate) fn size(&self) -> Size {
-        self.canvas.size
-    }
 }
 
 impl Desktop for Screen {
     /// While Windows hides the screen, as it does for the lock screen, it gives
     /// the last picture.
-    fn grab(&mut self, frame: &mut Vec<u8>) -> Result<Size, Error> {
+    fn look(&mut self) -> Result<bool, Error> {
         if all_monitors() != self.area {
             *self = Self::new()?;
         }
@@ -305,9 +301,15 @@ impl Desktop for Screen {
             SRCCOPY,
         );
         ReleaseDC(null_mut(), screen);
-        frame.clear();
-        frame.extend_from_slice(self.canvas.pixels());
-        Ok(self.size())
+        Ok(true)
+    }
+
+    fn size(&self) -> Size {
+        self.canvas.size
+    }
+
+    fn pixels(&self) -> &[u8] {
+        self.canvas.pixels()
     }
 
     fn cursor(&mut self) -> Option<Cursor> {
@@ -563,10 +565,9 @@ mod tests {
     fn takes_a_picture_of_the_screen() {
         let mut screen = Screen::new().unwrap();
         let size = screen.size();
-        let mut frame = Vec::new();
-        screen.grab(&mut frame).unwrap();
+        assert!(screen.look().unwrap());
         let pixels = usize::from(size.width) * usize::from(size.height);
-        assert_eq!(frame.len(), pixels * 4);
+        assert_eq!(screen.pixels().len(), pixels * 4);
     }
 
     #[test]
