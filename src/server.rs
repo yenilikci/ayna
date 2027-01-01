@@ -36,11 +36,12 @@ impl Server {
         }
     }
 
-    /// Takes connections forever. `open` makes the screen for one viewer.
+    /// Takes connections forever. `open` makes the screen for the viewer at
+    /// an address.
     pub(crate) fn run<D: Desktop>(
         self,
         listener: &TcpListener,
-        open: impl Fn() -> Result<D, Error> + Copy + Send + 'static,
+        open: impl Fn(IpAddr) -> Result<D, Error> + Copy + Send + 'static,
     ) -> ! {
         let server = Arc::new(self);
         loop {
@@ -98,7 +99,7 @@ impl Server {
         stream: TcpStream,
         address: IpAddr,
         name: &impl Display,
-        open: impl Fn() -> Result<D, Error>,
+        open: impl Fn(IpAddr) -> Result<D, Error>,
     ) -> Result<(), Error> {
         let socket = stream.try_clone().map(Arc::new);
         let connection = session::admit(stream, self.guard.as_ref());
@@ -113,8 +114,8 @@ impl Server {
             let _ = last.shutdown(Shutdown::Both);
         }
         let screen = lock(&self.screen);
-        let result =
-            open().and_then(|mut desktop| session::serve(connection, desktop.size(), &mut desktop));
+        let result = open(address)
+            .and_then(|mut desktop| session::serve(connection, desktop.size(), &mut desktop));
         drop(screen);
         // `newest` still has the socket, which would keep it open.
         let _ = socket.shutdown(Shutdown::Both);
@@ -174,7 +175,7 @@ mod tests {
     fn start() -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        thread::spawn(move || Server::default().run(&listener, || Ok(Grey)));
+        thread::spawn(move || Server::default().run(&listener, |_| Ok(Grey)));
         address
     }
 

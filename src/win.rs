@@ -10,9 +10,11 @@
 mod clipboard;
 pub(crate) mod crypto;
 mod duplication;
+mod sign;
 
 use std::ffi::{CStr, c_void};
 use std::io;
+use std::net::IpAddr;
 use std::num::NonZeroUsize;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
@@ -21,6 +23,7 @@ use crate::keys::Key;
 use crate::rfb::{Cursor, Error, Size};
 use crate::session::{Desktop, Input};
 use crate::win::duplication::Duplication;
+use crate::win::sign::Sign;
 
 type Handle = *mut c_void;
 type Visit = unsafe extern "system" fn(Handle, Handle, *const Rect, Handle) -> i32;
@@ -374,6 +377,7 @@ pub(crate) struct Screen {
     cursor: Option<Handle>,
     /// The version of the clipboard that was seen last.
     clipboard: u32,
+    sign: Option<Sign>,
 }
 
 impl Screen {
@@ -387,7 +391,15 @@ impl Screen {
             retry_at: Instant::now(),
             cursor: None,
             clipboard: clipboard::version(),
+            sign: None,
         })
+    }
+
+    /// Says on the screen who sees it. Without this sign there is no session.
+    pub(crate) fn with_sign(mut self, viewer: IpAddr) -> Result<Self, Error> {
+        let text = format!("ayna: {viewer} sees this screen and can control it");
+        self.sign = Some(Sign::show(&text)?);
+        Ok(self)
     }
 
     /// Takes a picture the slow way, which works everywhere.
@@ -421,6 +433,7 @@ impl Desktop for Screen {
         if area != self.area {
             *self = Self {
                 clipboard: self.clipboard,
+                sign: self.sign.take(),
                 ..Self::new(self.monitor)?
             };
         }

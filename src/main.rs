@@ -71,7 +71,9 @@ fn run(cli: &Cli) -> Result<Infallible, Error> {
     } else {
         Some(hire_guard(cli.new_password)?)
     };
-    Server::new(guard).run(&listener, move || Screen::new(monitor))
+    Server::new(guard).run(&listener, move |viewer| {
+        Screen::new(monitor)?.with_sign(viewer)
+    })
 }
 
 fn hire_guard(new_password: bool) -> Result<Guard, Error> {
