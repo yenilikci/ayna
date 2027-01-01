@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.6.0] - 2027-01-01
+
 ### Changed
 
 - Text takes about a third less data, and what is scrolled up or down takes about a tenth: the viewer copies what it has already.
