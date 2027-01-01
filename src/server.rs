@@ -54,14 +54,14 @@ impl Server {
                     continue;
                 }
             };
-            if !server.may_wait(viewer.ip()) {
+            let Some(place) = Place::take(&server, viewer.ip()) else {
                 println!("{viewer} was refused: too many are waiting");
                 continue;
-            }
+            };
             let this = Arc::clone(&server);
             let thread = thread::Builder::new().spawn(move || {
                 // An error ends this session, not the server.
-                match this.receive(stream, viewer.ip(), &viewer, open) {
+                match this.receive(stream, place, &viewer, open) {
                     Ok(()) => println!("{viewer} left"),
                     Err(Error::Io(err)) if err.kind() == ErrorKind::UnexpectedEof => {
                         println!("{viewer} left before it was in");
@@ -71,39 +71,21 @@ impl Server {
             });
             if let Err(err) = thread {
                 eprintln!("error: {err}");
-                server.stop_waiting(viewer.ip());
             }
-        }
-    }
-
-    /// Adds a viewer to those at the door, if there is room.
-    fn may_wait(&self, address: IpAddr) -> bool {
-        let mut waiting = lock(&self.waiting);
-        let same = waiting.iter().filter(|other| **other == address).count();
-        let room = same < WAITING_PER_ADDRESS && waiting.len() < WAITING;
-        if room {
-            waiting.push(address);
-        }
-        room
-    }
-
-    fn stop_waiting(&self, address: IpAddr) {
-        let mut waiting = lock(&self.waiting);
-        if let Some(place) = waiting.iter().position(|other| *other == address) {
-            waiting.swap_remove(place);
         }
     }
 
     fn receive<D: Desktop>(
         &self,
         stream: TcpStream,
-        address: IpAddr,
+        place: Place,
         name: &impl Display,
         open: impl Fn(IpAddr) -> Result<D, Error>,
     ) -> Result<(), Error> {
         let socket = stream.try_clone().map(Arc::new);
         let connection = session::admit(stream, self.guard.as_ref());
-        self.stop_waiting(address);
+        let address = place.address;
+        drop(place);
         let (socket, connection) = (socket?, connection?);
 
         println!("{name} connected");
@@ -120,6 +102,38 @@ impl Server {
         // `newest` still has the socket, which would keep it open.
         let _ = socket.shutdown(Shutdown::Both);
         result
+    }
+}
+
+/// The place of one viewer at the door. It is free again when this goes, even if
+/// the thread of the viewer panics.
+struct Place {
+    server: Arc<Server>,
+    address: IpAddr,
+}
+
+impl Place {
+    /// Takes a place, if there is room.
+    fn take(server: &Arc<Server>, address: IpAddr) -> Option<Self> {
+        let mut waiting = lock(&server.waiting);
+        let same = waiting.iter().filter(|other| **other == address).count();
+        if same >= WAITING_PER_ADDRESS || waiting.len() >= WAITING {
+            return None;
+        }
+        waiting.push(address);
+        Some(Self {
+            server: Arc::clone(server),
+            address,
+        })
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut waiting = lock(&self.server.waiting);
+        if let Some(place) = waiting.iter().position(|other| *other == self.address) {
+            waiting.swap_remove(place);
+        }
     }
 }
 
@@ -230,5 +244,19 @@ mod tests {
         waiting.pop();
         thread::sleep(Duration::from_millis(200));
         enter(address);
+    }
+
+    #[test]
+    fn a_panic_at_the_door_frees_the_place() {
+        let server = Arc::new(Server::default());
+        let address = IpAddr::from([127, 0, 0, 1]);
+        for _ in 0..=WAITING_PER_ADDRESS {
+            let place = Place::take(&server, address).unwrap();
+            let thread = thread::spawn(move || {
+                let _place = place;
+                panic!("this one is on purpose");
+            });
+            assert!(thread.join().is_err());
+        }
     }
 }
