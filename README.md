@@ -13,9 +13,31 @@ cargo install --locked --git https://github.com/yenilikci/ayna
 ## Usage
 
 ```sh
-ayna Rust
-# Hello, Rust!
+ayna                # listens on 127.0.0.1:5900
+ayna --port 5901
 ```
+
+Then connect a VNC viewer on the same computer, such as [TigerVNC](https://tigervnc.org), to `127.0.0.1:5900`. Press Ctrl+C to stop.
+
+To connect from another computer, use an SSH tunnel. This needs an SSH server on the computer that runs ayna:
+
+```sh
+ssh -L 5900:127.0.0.1:5900 user@computer
+```
+
+The viewer then connects to `127.0.0.1:5900` on your side.
+
+## What to expect
+
+- It shows all monitors as one picture, and takes the mouse and the keyboard.
+- **There is no password.** ayna listens only on `127.0.0.1`, so no other computer can connect directly, but every program and user on this computer can. Do not run it on a computer you share.
+- One viewer at a time. The next one waits until the first one leaves.
+- Each update is the whole screen, uncompressed. That is fine on one computer and slow through a tunnel.
+- Windows does not let a normal program show the lock screen or the administrator prompt (UAC), and ignores the viewer's mouse and keyboard while a window of an administrator is in front.
+- If the screen size changes, the viewer is disconnected and has to connect again.
+- The clipboard is not shared.
+
+Viewers that send scan codes, as TigerVNC does, use the keyboard layout of this computer. For other viewers ayna types the character they send.
 
 ## Development
 
