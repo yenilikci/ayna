@@ -3,7 +3,8 @@
 use std::fmt::Display;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -51,28 +52,28 @@ impl Server {
                 // Somebody who does this all the time must not slow others down.
                 Err(err) if err.kind() == ErrorKind::ConnectionReset => continue,
                 Err(err) => {
-                    eprintln!("error: {err}");
+                    say(format!("error: {err}"));
                     thread::sleep(Duration::from_millis(100));
                     continue;
                 }
             };
             let Some(place) = Place::take(&server, viewer.ip()) else {
-                println!("{viewer} was refused: too many are waiting");
+                say(format!("{viewer} was refused: too many are waiting"));
                 continue;
             };
             let this = Arc::clone(&server);
             let thread = thread::Builder::new().spawn(move || {
                 // An error ends this session, not the server.
                 match this.receive(stream, place, &viewer, open) {
-                    Ok(()) => println!("{viewer} left"),
+                    Ok(()) => say(format!("{viewer} left")),
                     Err(Error::Io(err)) if err.kind() == ErrorKind::UnexpectedEof => {
-                        println!("{viewer} left before it was in");
+                        say(format!("{viewer} left before it was in"));
                     }
-                    Err(err) => println!("{viewer} was disconnected: {err}"),
+                    Err(err) => say(format!("{viewer} was disconnected: {err}")),
                 }
             });
             if let Err(err) = thread {
-                eprintln!("error: {err}");
+                say(format!("error: {err}"));
             }
         }
     }
@@ -90,7 +91,7 @@ impl Server {
         drop(place);
         let (socket, connection) = (socket?, connection?);
 
-        println!("{name} connected");
+        say(format!("{name} connected"));
         // The last one may be a dead socket of the same person, so it has to go.
         let last = lock(&self.newest).replace(Arc::clone(&socket));
         if let Some(last) = last {
@@ -137,6 +138,24 @@ impl Drop for Place {
             waiting.swap_remove(place);
         }
     }
+}
+
+/// Writes a line for the person at this computer, without waiting for it: a
+/// console stops all writing while somebody selects text in it.
+fn say(line: String) {
+    static LINES: OnceLock<SyncSender<String>> = OnceLock::new();
+    let lines = LINES.get_or_init(|| {
+        let (sender, lines) = sync_channel(1000);
+        // Without this thread there are no lines, but still a server.
+        let _ = thread::Builder::new().spawn(move || {
+            for line in lines {
+                println!("{line}");
+            }
+        });
+        sender
+    });
+    // If nobody has read the last thousand, this one is lost.
+    let _ = lines.try_send(line);
 }
 
 /// A thread that panicked leaves nothing half done behind these locks.
