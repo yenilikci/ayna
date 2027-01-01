@@ -376,11 +376,11 @@ mod tests {
             events[1..].iter().map(|event| event.flags).collect()
         };
         assert_eq!(flags(0, 0b001), [0x0002]);
-        assert!(flags(0b001, 0b001).is_empty());
+        assert_eq!(flags(0b001, 0b001), []);
         assert_eq!(flags(0b001, 0b100), [0x0004, 0x0008]);
         // The wheel turns when its button goes down, not when it comes up.
         assert_eq!(flags(0, 0b1000), [WHEEL]);
-        assert!(flags(0b1000, 0).is_empty());
+        assert_eq!(flags(0b1000, 0), []);
     }
 
     #[test]

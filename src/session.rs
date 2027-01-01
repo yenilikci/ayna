@@ -283,7 +283,7 @@ mod tests {
         viewer.paint.send(9).unwrap();
         let second: [u8; 16 + 32] = viewer.read();
         assert_eq!(second[16..], [9; 32]);
-        assert!(viewer.leave().is_empty());
+        assert_eq!(viewer.leave(), []);
     }
 
     #[test]
@@ -341,7 +341,7 @@ mod tests {
         for (key, down) in [(ctrl, true), (c, true), (ctrl, false), (c, false)] {
             assert_eq!(viewer.input(), Input::Key { key, down });
         }
-        assert!(viewer.leave().is_empty());
+        assert_eq!(viewer.leave(), []);
     }
 
     #[test]
