@@ -453,7 +453,7 @@ export class Viewer {
       d.letterSpacing = "0px";
       d.fillStyle = "#4a5561";
       d.font = `400 48px ${SANS}`;
-      d.fillText("192.168.1.104 made its certificate itself. Its pin is:", 64, BAR + 244);
+      d.fillText("192.168.1.10 made its certificate itself. Its pin is:", 64, BAR + 244);
       d.fillStyle = "#a63c14";
       d.font = `600 62px ${MONO}`;
       d.fillText("pin-sha256=", 64, BAR + 372);
