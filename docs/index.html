@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ayna: a small, encrypted VNC server for Windows</title>
+  <meta name="description" content="ayna shows your Windows PC on another computer, and lets you use it from there. One small program, encrypted on the network, free and open source.">
+  <meta name="theme-color" content="#16263f">
+  <link rel="canonical" href="https://yenilikci.github.io/ayna/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="ayna: reach into the mirror">
+  <meta property="og:description" content="See and use your Windows PC from another computer. Small, encrypted, open source.">
+  <meta property="og:image" content="https://yenilikci.github.io/ayna/card.jpg">
+  <meta property="og:image:alt" content="A computer in a still lake at dusk, and its reflection in the water.">
+  <meta property="og:url" content="https://yenilikci.github.io/ayna/">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="modulepreload" href="vendor/three.js">
+  <link rel="modulepreload" href="stage.js">
+  <link rel="modulepreload" href="desktop.js">
+  <link rel="modulepreload" href="compare.js">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="scroll.js"></script>
+  <script type="module" src="page.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the content</a>
+
+  <header class="bar">
+    <a class="name" href="#top">ayna</a>
+    <nav aria-label="Main">
+      <a href="#start">Get started</a>
+      <a class="wide" href="https://crates.io/crates/ayna">crates.io</a>
+      <a href="https://github.com/yenilikci/ayna">GitHub</a>
+    </nav>
+  </header>
+
+  <main id="main" tabindex="-1">
+    <div class="story">
+      <div class="stage" aria-hidden="true"><canvas></canvas><div class="shade"></div></div>
+
+      <div class="screens">
+        <section class="screen" id="top" aria-labelledby="title">
+          <div class="text">
+            <h1 id="title">Reach into the&nbsp;mirror.</h1>
+            <p class="lead">ayna shows your Windows PC on another computer, and lets you use it from there. One small program, encrypted on the network.</p>
+            <div class="get">
+              <a class="button" href="https://github.com/yenilikci/ayna/releases/latest">Download for Windows</a>
+              <div class="command"><code>cargo install --locked ayna</code><button type="button" data-copy aria-label="Copy the command: cargo install --locked ayna">Copy</button></div>
+            </div>
+          </div>
+          <div class="touch" role="application" tabindex="0" aria-roledescription="demo" aria-label="A PC that stands in a lake, and its reflection. On its screen is a window called Sketch. Move that window with the arrow keys. Press Enter to sign again."></div>
+          <div class="tools">
+            <p class="hint">Use the reflection: draw, or move a window</p>
+            <button type="button" id="sky">Change the sky</button>
+            <button type="button" id="pause" aria-pressed="false">Pause motion</button>
+          </div>
+        </section>
+
+        <section class="screen" id="changes" aria-labelledby="changes-title">
+          <div class="text">
+            <h2 id="changes-title">Only what changed travels.</h2>
+            <p>ayna compares the screen in tiles of 64 by 64 pixels and sends those that differ. What you scroll is not sent again: the other side copies what it has.</p>
+            <div class="try" role="group" aria-label="Change something on the PC">
+              <button type="button" data-do="type">Type</button>
+              <button type="button" data-do="scroll">Scroll</button>
+              <button type="button" data-do="rest">Do nothing</button>
+            </div>
+            <p class="sent"><strong id="count">0</strong> <span id="what">of 510 tiles sent</span></p>
+            <p class="small">Scrolling a page of text at 2560x1440 took 135&nbsp;KB a step in version 0.5. It takes 11&nbsp;KB now.</p>
+          </div>
+        </section>
+
+        <section class="screen" id="safe" aria-labelledby="safe-title">
+          <div class="text">
+            <h2 id="safe-title">Nobody looks in unseen.</h2>
+            <dl>
+              <div><dt>Encrypted, always</dt><dd>On the network there is TLS and a password, with no option to turn them off.</dd></div>
+              <div><dt>The same pin on both sides</dt><dd>If the viewer shows the pin that the PC shows, nobody is in between.</dd></div>
+              <div><dt>A sign on the screen</dt><dd>While somebody is connected, the PC says who. It can’t be hidden.</dd></div>
+            </dl>
+            <p class="small">ayna is young, and nobody else has checked its security yet. Use it at home or through a VPN, and keep its port off the internet.</p>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <section class="start" id="start" aria-labelledby="start-title">
+      <div class="inner">
+        <h2 id="start-title">Three steps to the other side.</h2>
+        <ol>
+          <li>
+            <h3>Start it on the PC</h3>
+            <p>Unpack the <a href="https://github.com/yenilikci/ayna/releases/latest">download</a> into a folder of its own. Windows may warn, because it is not signed yet.</p>
+            <div class="command"><code>ayna --listen 0.0.0.0</code><button type="button" data-copy aria-label="Copy the command: ayna --listen 0.0.0.0">Copy</button></div>
+          </li>
+          <li>
+            <h3>Write down the password</h3>
+            <p>ayna makes it and shows it once. Forgot it? <code>--new-password</code> makes another one.</p>
+          </li>
+          <li>
+            <h3>Connect with a viewer</h3>
+            <p>Enter the address of the PC in <a href="https://tigervnc.org">TigerVNC</a>, on a Mac, Linux or another PC. Say yes if the pin is the same.</p>
+          </li>
+        </ol>
+        <dl class="more">
+          <div><dt>More than one monitor</dt><dd><kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>2</kbd> shows the second one, and 0 shows all.</dd></div>
+          <div><dt>A small screen</dt><dd><code>--scale 50</code> makes the picture half as large.</dd></div>
+          <div><dt>Copy and paste</dt><dd>Text goes both ways, in any language.</dd></div>
+        </dl>
+      </div>
+    </section>
+  </main>
+
+  <div class="end">
+    <section class="inner" aria-labelledby="limits-title">
+      <h2 id="limits-title">What this mirror doesn’t show.</h2>
+      <ul>
+        <li><strong>The lock screen and administrator prompts.</strong> Windows hides them from normal programs.</li>
+        <li><strong>Files, pictures and sound.</strong> Only text is shared.</li>
+        <li><strong>A second viewer.</strong> A new one takes the place of the last one.</li>
+        <li><strong>Macs and Linux PCs.</strong> You connect from them. ayna itself runs on Windows.</li>
+      </ul>
+    </section>
+    <footer>
+      <div class="word" aria-hidden="true"><span>ayna</span><span>ayna</span></div>
+      <p class="last"><span><i lang="tr">Ayna</i> is Turkish for mirror.</span> <span>Open source, under MIT or Apache-2.0.</span> <a href="https://github.com/yenilikci/ayna">See it on GitHub</a></p>
+    </footer>
+  </div>
+  <p class="said" role="status"></p>
+</body>
+</html>
