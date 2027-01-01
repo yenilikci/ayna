@@ -34,6 +34,17 @@ Without `-ViewOnly`, each key you type in the viewer comes back to the viewer, a
 
 Do not open the port to the internet: use a VPN there. ayna is young, and nobody else has checked its security yet.
 
+### From a browser
+
+[Apache Guacamole](https://guacamole.apache.org) shows ayna in a browser, so the other side needs no viewer. Tried with Guacamole 1.6.0.
+
+1. Run Guacamole in Docker on the same computer, and start `ayna` without `--listen`.
+2. Add a VNC connection to `host.docker.internal`, port `5900`, without a password.
+
+ayna asks for no password there, so Guacamole is the only door: give it a strong password and HTTPS, and do not open the port of `guacd` (4822). Guacamole cannot connect to `ayna --listen`, because it does not support X509Plain.
+
+You can type any letter, but the clipboard of Guacamole carries only Western European ones: `ğ`, `ş`, `ı` and `€` become `?`.
+
 ## What to expect
 
 - It shows all monitors as one picture, or only the one you choose, with the mouse pointer. It takes the mouse and the keyboard.
