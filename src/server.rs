@@ -1,0 +1,209 @@
+//! Takes connections, and decides which viewer sees the screen.
+
+use std::fmt::Display;
+use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
+use std::time::Duration;
+
+use crate::rfb::Error;
+use crate::session::{self, Desktop};
+
+/// How many viewers may be at the door at once, from one address and from all.
+/// More would only be somebody who wants to keep others out.
+const WAITING_PER_ADDRESS: usize = 4;
+const WAITING: usize = 32;
+
+#[derive(Debug, Default)]
+pub(crate) struct Server {
+    /// The addresses of the viewers that are not in yet.
+    waiting: Mutex<Vec<IpAddr>>,
+    /// The connection of the viewer that came in last.
+    newest: Mutex<Option<Arc<TcpStream>>>,
+    /// Held by the viewer that sees the screen.
+    screen: Mutex<()>,
+}
+
+impl Server {
+    /// Takes connections forever. `open` makes the screen for one viewer.
+    pub(crate) fn run<D: Desktop + 'static>(
+        self,
+        listener: &TcpListener,
+        open: fn() -> Result<D, Error>,
+    ) -> ! {
+        let server = Arc::new(self);
+        loop {
+            // A viewer that is gone already is an error here. It is not the last one.
+            let (stream, viewer) = match listener.accept() {
+                Ok(connection) => connection,
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+            };
+            if !server.may_wait(viewer.ip()) {
+                println!("{viewer} was refused: too many are waiting");
+                continue;
+            }
+            let this = Arc::clone(&server);
+            let thread = thread::Builder::new().spawn(move || {
+                // An error ends this session, not the server.
+                match this.receive(stream, viewer.ip(), &viewer, open) {
+                    Ok(()) => println!("{viewer} left"),
+                    Err(err) => println!("{viewer} was disconnected: {err}"),
+                }
+            });
+            if let Err(err) = thread {
+                eprintln!("error: {err}");
+                server.stop_waiting(viewer.ip());
+            }
+        }
+    }
+
+    /// Adds a viewer to those at the door, if there is room.
+    fn may_wait(&self, address: IpAddr) -> bool {
+        let mut waiting = lock(&self.waiting);
+        let same = waiting.iter().filter(|other| **other == address).count();
+        let room = same < WAITING_PER_ADDRESS && waiting.len() < WAITING;
+        if room {
+            waiting.push(address);
+        }
+        room
+    }
+
+    fn stop_waiting(&self, address: IpAddr) {
+        let mut waiting = lock(&self.waiting);
+        if let Some(place) = waiting.iter().position(|other| *other == address) {
+            waiting.swap_remove(place);
+        }
+    }
+
+    fn receive<D: Desktop>(
+        &self,
+        stream: TcpStream,
+        address: IpAddr,
+        name: &impl Display,
+        open: fn() -> Result<D, Error>,
+    ) -> Result<(), Error> {
+        let connection = stream.try_clone().map(Arc::new);
+        let wire = session::admit(stream);
+        self.stop_waiting(address);
+        let (connection, wire) = (connection?, wire?);
+
+        println!("{name} connected");
+        // The last one may be a dead connection of the same person, so it has to go.
+        let last = lock(&self.newest).replace(Arc::clone(&connection));
+        if let Some(last) = last {
+            // This fails if it is gone already.
+            let _ = last.shutdown(Shutdown::Both);
+        }
+        let screen = lock(&self.screen);
+        let result =
+            open().and_then(|mut desktop| session::serve(wire, desktop.size(), &mut desktop));
+        drop(screen);
+        // `newest` still has the connection, which would keep it open.
+        let _ = connection.shutdown(Shutdown::Both);
+        result
+    }
+}
+
+/// A thread that panicked leaves nothing half done behind these locks.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::SocketAddr;
+
+    use super::*;
+    use crate::rfb::{Cursor, Size};
+    use crate::session::Input;
+
+    struct Grey;
+
+    impl Desktop for Grey {
+        fn look(&mut self) -> Result<bool, Error> {
+            Ok(false)
+        }
+
+        fn size(&self) -> Size {
+            Size {
+                width: 1,
+                height: 1,
+            }
+        }
+
+        fn pixels(&self) -> &[u8] {
+            &[7; 4]
+        }
+
+        fn cursor(&mut self) -> Option<Cursor> {
+            None
+        }
+
+        fn send(&mut self, _: Input) {}
+    }
+
+    fn start() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || Server::default().run(&listener, || Ok(Grey)));
+        address
+    }
+
+    fn knock(address: SocketAddr) -> TcpStream {
+        let stream = TcpStream::connect(address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        stream
+    }
+
+    /// Connects, and returns when the screen is there.
+    fn enter(address: SocketAddr) -> TcpStream {
+        let mut stream = knock(address);
+        stream.write_all(b"RFB 003.008\n\x01\x01").unwrap();
+        stream.read_exact(&mut [0; 12 + 2 + 4 + 28]).unwrap();
+        stream
+    }
+
+    /// Whether the other side closed the connection.
+    fn is_closed(stream: &mut TcpStream) -> bool {
+        match stream.read(&mut [0; 64]) {
+            Ok(count) => count == 0,
+            // Closing with unread data resets the connection.
+            Err(err) => err.kind() != std::io::ErrorKind::TimedOut,
+        }
+    }
+
+    #[test]
+    fn a_new_viewer_takes_the_place_of_the_last_one() {
+        let address = start();
+        let mut first = enter(address);
+        let mut second = enter(address);
+        assert!(is_closed(&mut first));
+        second.write_all(&[3, 0, 0, 0, 0, 0, 0, 1, 0, 1]).unwrap();
+        second.read_exact(&mut [0; 4 + 12 + 4]).unwrap();
+    }
+
+    #[test]
+    fn those_who_wait_do_not_keep_a_viewer_out() {
+        let address = start();
+        let _viewer = enter(address);
+        let mut waiting: Vec<_> = (0..WAITING_PER_ADDRESS)
+            .map(|_| {
+                let mut stream = knock(address);
+                stream.read_exact(&mut [0; 12]).unwrap();
+                stream
+            })
+            .collect();
+        assert!(is_closed(&mut knock(address)));
+        // One gives up, which makes room.
+        waiting.pop();
+        thread::sleep(Duration::from_millis(200));
+        enter(address);
+    }
+}

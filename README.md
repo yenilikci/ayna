@@ -37,7 +37,7 @@ The viewer then connects to `127.0.0.1:5900` on your side.
 
 - It shows all monitors as one picture with the mouse pointer, and takes the mouse and the keyboard.
 - **There is no password.** ayna listens only on `127.0.0.1`, so no other computer can connect directly, but every program and user on this computer can. Do not run it on a computer you share.
-- One viewer at a time. The next one waits until the first one leaves.
+- One viewer at a time. A new one takes the place of the last one.
 - It sends only the parts of the screen that changed, compressed with ZRLE if the viewer knows it.
 - It takes pictures with Desktop Duplication, where Windows says what changed. On a 5120x1440 desktop that takes about 1.5 ms after a small change, and ayna used 5 to 11% of a CPU core with a viewer connected.
 - Where Desktop Duplication does not work, such as with a turned monitor, it copies the whole screen each time. That took 45 to 65 ms on the same desktop, and a third of a CPU core.

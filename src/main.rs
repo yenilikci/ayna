@@ -7,19 +7,20 @@ mod areas;
 mod keys;
 mod pixels;
 mod rfb;
+mod server;
 mod session;
 mod win;
 mod wire;
 mod zrle;
 
 use std::convert::Infallible;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, TcpListener};
 use std::process::ExitCode;
 
 use clap::Parser;
 
 use crate::rfb::Error;
-use crate::session::Desktop as _;
+use crate::server::Server;
 use crate::win::Screen;
 
 /// A small VNC server for Windows that only this computer can reach
@@ -47,22 +48,7 @@ fn run(port: u16) -> Result<Infallible, Error> {
         listener.local_addr()?
     );
     println!("There is no password: any program or user on this computer can connect.");
-    // One viewer at a time: the next one waits until this one leaves.
-    loop {
-        let (stream, viewer) = listener.accept()?;
-        println!("{viewer} connected");
-        // An error ends this session, not the server.
-        match show_screen(stream) {
-            Ok(()) => println!("{viewer} left"),
-            Err(err) => println!("{viewer} was disconnected: {err}"),
-        }
-    }
-}
-
-fn show_screen(stream: TcpStream) -> Result<(), Error> {
-    let wire = session::admit(stream)?;
-    let mut screen = Screen::new()?;
-    session::serve(wire, screen.size(), &mut screen)
+    Server::default().run(&listener, Screen::new)
 }
 
 #[cfg(test)]
