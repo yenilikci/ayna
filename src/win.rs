@@ -544,6 +544,14 @@ impl Desktop for Screen {
         send(input, self.area);
     }
 
+    fn show(&mut self, monitor: usize) {
+        let monitor = NonZeroUsize::new(monitor);
+        // The next look at the screen notices the new area.
+        if shown_area(monitor).is_ok() {
+            self.monitor = monitor;
+        }
+    }
+
     fn copied(&mut self) -> bool {
         let version = clipboard::version();
         std::mem::replace(&mut self.clipboard, version) != version

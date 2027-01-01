@@ -51,6 +51,9 @@ pub(crate) trait Desktop {
     fn cursor(&mut self) -> Option<Cursor>;
     /// Does what the viewer did.
     fn send(&mut self, input: Input);
+    /// Shows the monitor with this number, counted from the left, or all of them
+    /// for 0. Does nothing if there is no such monitor.
+    fn show(&mut self, monitor: usize);
     /// Whether somebody copied something on this computer since the last call.
     fn copied(&mut self) -> bool;
     /// The text on the clipboard, if there is any.
@@ -135,7 +138,13 @@ fn exchange(
                     down,
                     keysym,
                     scan_code,
-                } => held.key(down, keysym, scan_code, desktop),
+                } => {
+                    let monitor = held.key(down, keysym, scan_code, desktop);
+                    // Another monitor can have another size.
+                    if let Some(monitor) = monitor.filter(|_| picture.knows(rfb::NEW_SIZE)) {
+                        desktop.show(monitor);
+                    }
+                }
                 Message::Pointer { buttons, x, y } => {
                     held.pointer(
                         x.min(picture.size.width - 1),
@@ -318,7 +327,15 @@ struct Held {
 }
 
 impl Held {
-    fn key(&mut self, down: bool, keysym: u32, scan_code: Option<u32>, desktop: &mut impl Desktop) {
+    /// Presses or releases a key. Returns the number of a monitor instead if the
+    /// viewer asks for one with the keys it holds.
+    fn key(
+        &mut self,
+        down: bool,
+        keysym: u32,
+        scan_code: Option<u32>,
+        desktop: &mut impl Desktop,
+    ) -> Option<usize> {
         // Shift can change the symbol between press and release: a, then A.
         let letter = u8::try_from(keysym).map_or(keysym, |k| k.to_ascii_lowercase().into());
         let id = scan_code.map_or((false, letter), |code| (true, code));
@@ -326,7 +343,7 @@ impl Held {
             if let Some(key) = self.keys.remove(&id) {
                 desktop.send(Input::Key { key, down });
             }
-            return;
+            return None;
         }
         let key = if let Some(code) = scan_code {
             keys::from_scan_code(code)
@@ -334,11 +351,20 @@ impl Held {
             let shortcut = self.keys.values().any(|key| keys::makes_shortcuts(*key));
             keys::from_keysym(keysym, shortcut)
         };
-        let Some(key) = key else { return };
+        let key = key?;
+        let held: Vec<Key> = self.keys.values().copied().collect();
+        if let Some(monitor) = keys::chosen_monitor(key, &held) {
+            for down in [true, false] {
+                let key = keys::NOTHING;
+                desktop.send(Input::Key { key, down });
+            }
+            return Some(monitor);
+        }
         if !matches!(key, Key::Text(_)) {
             self.keys.insert(id, key);
         }
         desktop.send(Input::Key { key, down });
+        None
     }
 
     fn pointer(&mut self, x: u16, y: u16, now: u8, desktop: &mut impl Desktop) {
@@ -369,6 +395,10 @@ mod tests {
     const SIZE: Size = Size {
         width: 4,
         height: 2,
+    };
+    const TALL: Size = Size {
+        width: 2,
+        height: 4,
     };
     const FULL_UPDATE: [u8; 10] = [3, 0, 0, 0, 0, 0, 0, 4, 0, 2];
     const CHANGES: [u8; 10] = [3, 1, 0, 0, 0, 0, 0, 4, 0, 2];
@@ -445,6 +475,12 @@ mod tests {
 
         fn send(&mut self, input: Input) {
             self.inputs.send(input).unwrap();
+        }
+
+        fn show(&mut self, monitor: usize) {
+            // As many pixels for every monitor, in another shape.
+            self.size = if monitor == 0 { SIZE } else { TALL };
+            self.changed = true;
         }
 
         fn copied(&mut self) -> bool {
@@ -571,16 +607,11 @@ mod tests {
 
     #[test]
     fn follows_a_new_screen_size_if_the_viewer_can() {
-        // As many pixels as before, in another shape.
-        let size = Size {
-            width: 2,
-            height: 4,
-        };
         let mut viewer = connect();
         viewer.send(&[2, 0, 0, 1, 0xff, 0xff, 0xff, 0x21]);
         viewer.send(&FULL_UPDATE);
         let _: [u8; 4 + 12 + 32] = viewer.read();
-        viewer.changes.send(Change::Size(size)).unwrap();
+        viewer.changes.send(Change::Size(TALL)).unwrap();
         viewer.send(&CHANGES);
         let told: [u8; 16] = viewer.read();
         assert_eq!(
@@ -592,10 +623,47 @@ mod tests {
         assert_eq!(all[4..12], [0, 0, 0, 0, 0, 2, 0, 4]);
 
         let mut viewer = connect();
-        viewer.changes.send(Change::Size(size)).unwrap();
+        viewer.changes.send(Change::Size(TALL)).unwrap();
         viewer.send(&FULL_UPDATE);
         let end = viewer.session.join().unwrap();
         assert!(matches!(end, Err(Error::ScreenSize)));
+    }
+
+    /// A message that presses or releases the key with this scan code.
+    fn scan(down: bool, code: u8) -> [u8; 12] {
+        [255, 0, 0, down.into(), 0, 0, 0, 0, 0, 0, 0, code]
+    }
+
+    #[test]
+    fn shows_another_monitor_on_ctrl_alt_shift_and_a_digit() {
+        let nothing = [true, false].map(|down| Input::Key {
+            key: keys::NOTHING,
+            down,
+        });
+        let mut viewer = connect();
+        viewer.send(&[2, 0, 0, 1, 0xff, 0xff, 0xff, 0x21]);
+        viewer.send(&FULL_UPDATE);
+        let _: [u8; 4 + 12 + 32] = viewer.read();
+        for code in [0x1d, 0x38, 0x2a] {
+            viewer.send(&scan(true, code));
+            viewer.input();
+        }
+        viewer.send(&scan(true, 3));
+        viewer.send(&scan(false, 3));
+        assert_eq!([viewer.input(), viewer.input()], nothing);
+        viewer.send(&CHANGES);
+        let told: [u8; 16] = viewer.read();
+        assert_eq!(told[8..12], [0, 2, 0, 4]);
+        assert_eq!(viewer.leave().len(), 3, "only the three keys are let go");
+
+        // A viewer that cannot follow a new size keeps its picture.
+        let mut viewer = connect();
+        for code in [0x1d, 0x38, 0x2a, 3] {
+            viewer.send(&scan(true, code));
+        }
+        viewer.send(&FULL_UPDATE);
+        let first: [u8; 16] = viewer.read();
+        assert_eq!(first[8..12], [0, 4, 0, 2]);
     }
 
     #[test]

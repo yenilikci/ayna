@@ -196,6 +196,8 @@ mod tests {
 
         fn send(&mut self, _: Input) {}
 
+        fn show(&mut self, _: usize) {}
+
         fn copied(&mut self) -> bool {
             false
         }

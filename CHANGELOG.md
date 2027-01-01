@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Added
 
+- Ctrl+Alt+Shift and a digit shows another monitor, or all of them for 0, while a viewer is connected.
 - `--scale` makes the picture smaller, for viewers that cannot make it fit their window.
 
 ### Changed

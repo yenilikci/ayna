@@ -1,5 +1,12 @@
 //! Turns the keys a client sends into keys Windows knows.
 
+/// A key that does nothing. Without one between them, Windows takes Alt and Shift
+/// for its own shortcut, which changes the keyboard layout.
+pub(crate) const NOTHING: Key = Key::Virtual {
+    code: 0xe8,
+    extended: false,
+};
+
 /// A key to press on this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Key {
@@ -85,6 +92,44 @@ pub(crate) fn makes_shortcuts(key: Key) -> bool {
             ..
         }
     )
+}
+
+/// The digit of `key` if, with the keys in `held`, it is `Ctrl+Alt+Shift` and a digit
+/// above the letters. The right Alt does not count: it is `AltGr`, which types
+/// characters.
+pub(crate) fn chosen_monitor(key: Key, held: &[Key]) -> Option<usize> {
+    // Without Shift, TigerVNC would keep it for itself.
+    let digit = match key {
+        Key::Scan {
+            code: code @ 2..=11,
+            extended: false,
+        } => (code - 1) % 10,
+        Key::Virtual {
+            code: code @ b'0'..=b'9',
+            extended: false,
+        } => code - b'0',
+        _ => return None,
+    };
+    let holds = |scan_codes: &[u8], virtual_keys: &[u8]| {
+        held.iter().any(|key| match key {
+            Key::Scan { code, .. } => scan_codes.contains(code),
+            Key::Virtual { code, .. } => virtual_keys.contains(code),
+            Key::Text(_) => false,
+        })
+    };
+    let alt_gr = held.iter().any(|key| {
+        matches!(
+            key,
+            Key::Scan {
+                code: 0x38,
+                extended: true
+            } | Key::Virtual { code: 0xa5, .. }
+        )
+    });
+    let all = holds(&[0x1d], &[0xa2, 0xa3])
+        && holds(&[0x38], &[0xa4])
+        && holds(&[0x2a, 0x36], &[0xa0, 0xa1]);
+    (all && !alt_gr).then_some(digit.into())
 }
 
 fn text(keysym: u32) -> Option<char> {
@@ -177,6 +222,30 @@ mod tests {
                 Some(Key::Virtual { code, extended })
             );
         }
+    }
+
+    #[test]
+    fn finds_the_monitor_to_show() {
+        let scan = |code| from_scan_code(code).unwrap();
+        let [ctrl, alt, shift, alt_gr] = [0x1d, 0x38, 0x36, 0xb8].map(scan);
+        let held = [ctrl, alt, shift];
+        assert_eq!(chosen_monitor(scan(2), &held), Some(1));
+        assert_eq!(chosen_monitor(scan(10), &held), Some(9));
+        assert_eq!(chosen_monitor(scan(11), &held), Some(0));
+        assert_eq!(chosen_monitor(scan(12), &held), None);
+        assert_eq!(chosen_monitor(scan(0x1e), &held), None);
+        for held in [
+            &[ctrl, alt][..],
+            &[ctrl, shift],
+            &[alt, shift],
+            &[ctrl, alt_gr, shift],
+            &[ctrl, alt, alt_gr, shift],
+        ] {
+            assert_eq!(chosen_monitor(scan(2), held), None);
+        }
+        let held = [0xffe3, 0xffe9, 0xffe1].map(|keysym| from_keysym(keysym, false).unwrap());
+        let three = from_keysym('3'.into(), true).unwrap();
+        assert_eq!(chosen_monitor(three, &held), Some(3));
     }
 
     #[test]
