@@ -37,10 +37,11 @@ Do not open the port to the internet: use a VPN there. ayna is young, and nobody
 ## What to expect
 
 - It shows all monitors as one picture, or only the one you choose, with the mouse pointer. It takes the mouse and the keyboard.
-- While somebody is connected, a sign at the top of the main monitor says who. There is no option to hide it.
+- While somebody is connected, a sign at the top of the main monitor says who. There is no option to hide it, and the session ends if something closes it. It tells you about a viewer, but does not stop one: who controls the computer can also run programs on it.
 - On the network, only viewers with TLS and the password come in (VeNCrypt with X509Plain, as in TigerVNC). There is no option to turn that off. Viewers that know only the old VNC password cannot connect.
-- **On `127.0.0.1` there is no password.** No other computer can connect there, but every program and user on this computer can. Do not run it on a computer you share.
-- One viewer at a time. A new one takes the place of the last one.
+- **On `127.0.0.1` there is no password.** No other computer can connect there, but every program and user on this computer can, and so can programs in Docker containers on it. Do not run it on a computer you share.
+- One viewer at a time. A new one takes the place of the last one. One that is gone without a word, as when its network is lost, is let go after about 20 seconds.
+- Somebody on your network without the password cannot come in, but can keep new viewers out by holding all 32 places at the door. A viewer that is in stays in.
 - It sends only the parts of the screen that changed, compressed with ZRLE if the viewer knows it.
 - It takes pictures with Desktop Duplication, where Windows says what changed. On a 5120x1440 desktop that takes about 1.5 ms after a small change, and ayna used 5 to 11% of a CPU core with a viewer connected.
 - Where Desktop Duplication does not work, such as with a turned monitor, it copies the whole screen each time. That took 45 to 65 ms on the same desktop, and a third of a CPU core.

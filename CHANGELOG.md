@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- The session ends if something closes or hides the sign on the screen.
+
+### Fixed
+
+- A viewer whose network is lost is let go after about 20 seconds, and its keys are released.
+- Text that is selected in the console no longer keeps new viewers out.
+- Connections that are reset at once no longer slow down other viewers.
+- A crash while a viewer comes in no longer takes its place at the door for good.
+
 ## [0.4.0] - 2027-01-01
 
 ### Added
