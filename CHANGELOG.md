@@ -4,6 +4,12 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.1] - 2027-01-01
+
+### Changed
+
+- Taking a picture of the screen is much faster and uses less of the CPU, because Windows now says what changed (Desktop Duplication). Where that does not work, ayna takes pictures as before.
+
 ## [0.2.0] - 2027-01-01
 
 ### Added

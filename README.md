@@ -39,7 +39,8 @@ The viewer then connects to `127.0.0.1:5900` on your side.
 - **There is no password.** ayna listens only on `127.0.0.1`, so no other computer can connect directly, but every program and user on this computer can. Do not run it on a computer you share.
 - One viewer at a time. The next one waits until the first one leaves.
 - It sends only the parts of the screen that changed, compressed with ZRLE if the viewer knows it.
-- Large screens update slowly, because taking the picture takes time: about 65 ms on a 5120x1440 desktop, which is 15 updates per second at most. It also keeps a third of a CPU core busy there while a viewer is connected.
+- It takes pictures with Desktop Duplication, where Windows says what changed. On a 5120x1440 desktop that takes about 1.5 ms after a small change, and ayna used 5 to 11% of a CPU core with a viewer connected.
+- Where Desktop Duplication does not work, such as with a turned monitor, it copies the whole screen each time. That took 45 to 65 ms on the same desktop, and a third of a CPU core.
 - Windows does not let a normal program show the lock screen or the administrator prompt (UAC), and ignores the viewer's mouse and keyboard while a window of an administrator is in front.
 - If the screen size changes, the viewer follows. One that cannot is disconnected and has to connect again.
 - The clipboard is not shared.
