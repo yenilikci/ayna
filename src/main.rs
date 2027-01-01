@@ -3,6 +3,7 @@
 mod keys;
 mod pixels;
 mod rfb;
+mod session;
 
 use std::process::ExitCode;
 

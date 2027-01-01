@@ -76,7 +76,7 @@ pub(crate) fn from_keysym(keysym: u32, shortcut: bool) -> Option<Key> {
 }
 
 /// Whether holding `key` makes the next letter a shortcut: Ctrl, Alt or Windows,
-/// but not AltGr, which types characters.
+/// but not `AltGr`, which types characters.
 pub(crate) fn makes_shortcuts(key: Key) -> bool {
     matches!(
         key,
