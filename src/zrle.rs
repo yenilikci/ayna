@@ -120,6 +120,7 @@ impl Zrle {
     /// Packs `tile` into `out`.
     fn pack(&mut self, flush: FlushCompress, out: &mut Vec<u8>) -> io::Result<()> {
         let mut rest = &self.tile[..];
+        let mut was_full = false;
         loop {
             out.reserve(4096);
             let before = self.zlib.total_in();
@@ -128,10 +129,13 @@ impl Zrle {
                 .map_err(io::Error::other)?;
             let used = usize::try_from(self.zlib.total_in() - before).map_err(io::Error::other)?;
             rest = &rest[used..];
-            // With room left, zlib had nothing more to write.
-            if rest.is_empty() && out.len() < out.capacity() {
+            // After a full buffer, the next call only writes what did not fit,
+            // and can still keep the last bytes of the tile back.
+            let is_full = out.len() == out.capacity();
+            if rest.is_empty() && !is_full && !was_full {
                 return Ok(());
             }
+            was_full = is_full;
         }
     }
 }
@@ -141,6 +145,7 @@ mod tests {
     use flate2::{Decompress, FlushDecompress};
 
     use super::*;
+    use crate::random::Random;
 
     const WIDTH: u16 = 150;
     const HEIGHT: u16 = 70;
@@ -219,6 +224,29 @@ mod tests {
                 unpack(&mut zlib, &out, ALL, 3) == expected,
                 "{colours} colours"
             );
+        }
+    }
+
+    #[test]
+    fn keeps_no_byte_back() {
+        let mut random = Random::new(1);
+        // zlib starts a new block after about this many bytes that do not get
+        // smaller. It must not matter which of the last bytes that is.
+        for length in 58_100..58_400 {
+            let tile: Vec<_> = (0..length)
+                .map(|_| random.below(256).to_le_bytes()[0])
+                .collect();
+            let (mut zrle, mut out) = (Zrle::new(), Vec::new());
+            zrle.tile.clone_from(&tile);
+            zrle.pack(FlushCompress::None, &mut out).unwrap();
+            zrle.tile.clear();
+            zrle.pack(FlushCompress::Sync, &mut out).unwrap();
+
+            let mut plain = Vec::with_capacity(length + 1);
+            Decompress::new(true)
+                .decompress_vec(&out, &mut plain, FlushDecompress::Sync)
+                .unwrap();
+            assert!(plain == tile, "{} of {length} bytes", plain.len());
         }
     }
 
