@@ -24,6 +24,8 @@ const COMPARE_SILENT_NCRYPT: u32 = 0x4 | 0x40 | 0x4_0000;
 const SYSTEM_RANDOM: u32 = 2;
 /// A number that stands for SHA-256.
 const SHA256: usize = 0x41;
+/// A number that stands for HMAC with SHA-256.
+const HMAC_SHA256: usize = 0xb1;
 const YEARS: u16 = 10;
 /// What comes before the 65 bytes of a P-256 key in a certificate.
 const KEY_HEADER: [u8; 26] = [
@@ -92,6 +94,17 @@ unsafe extern "system" {
         input_length: u32,
         output: *mut u8,
         output_length: u32,
+    ) -> i32;
+    fn BCryptDeriveKeyPBKDF2(
+        algorithm: usize,
+        secret: *const u8,
+        secret_length: u32,
+        salt: *const u8,
+        salt_length: u32,
+        rounds: u64,
+        output: *mut u8,
+        output_length: u32,
+        flags: u32,
     ) -> i32;
 }
 
@@ -170,6 +183,27 @@ pub(crate) fn sha256(data: &[u8]) -> io::Result<[u8; 32]> {
             length,
             hash.as_mut_ptr(),
             32,
+        )
+    })?;
+    Ok(hash)
+}
+
+/// A hash that takes long on purpose: PBKDF2 with HMAC-SHA-256.
+pub(crate) fn slow_hash(data: &[u8; 32], salt: &[u8], rounds: u64) -> io::Result<[u8; 32]> {
+    let length = u32::try_from(salt.len()).map_err(io::Error::other)?;
+    let mut hash = [0; 32];
+    // SAFETY: all lengths are those of the slices.
+    check(unsafe {
+        BCryptDeriveKeyPBKDF2(
+            HMAC_SHA256,
+            data.as_ptr(),
+            32,
+            salt.as_ptr(),
+            length,
+            rounds,
+            hash.as_mut_ptr(),
+            32,
+            0,
         )
     })?;
     Ok(hash)
@@ -384,6 +418,14 @@ mod tests {
         let hash = sha256(b"abc").unwrap();
         assert_eq!(hash[..4], [0xba, 0x78, 0x16, 0xbf]);
         assert_eq!(hash[28..], [0xf2, 0x00, 0x15, 0xad]);
+    }
+
+    #[test]
+    fn hashes_slowly() {
+        // The same as in Node.js: pbkdf2Sync(Buffer.alloc(32, 7), "salt", 4096, 32, "sha256").
+        let hash = slow_hash(&[7; 32], b"salt", 4096).unwrap();
+        assert_eq!(hash[..4], [0xfa, 0x36, 0x66, 0xb2]);
+        assert_eq!(hash[28..], [0x1a, 0xca, 0x79, 0x55]);
     }
 
     #[test]

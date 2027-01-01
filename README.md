@@ -46,7 +46,7 @@ Use the left Alt, which is the left Option on a Mac. This needs a viewer that se
 
 ### From another computer
 
-1. Start `ayna --listen 0.0.0.0`, or give the address of one network card instead of `0.0.0.0`. The first time, ayna shows a password. Write it down: ayna keeps only a hash of it. `--new-password` makes another one.
+1. Start `ayna --listen 0.0.0.0`, or give the address of one network card instead of `0.0.0.0`. The first time, ayna shows a password. Write it down: ayna keeps only a slow, salted hash of it. `--new-password` makes another one.
 2. Windows asks whether ayna may use the network. Allow it only for the kind of network you are on.
 3. Connect with TigerVNC to the address of the computer. It does not know the certificate, which ayna made itself, and asks. Say yes only if it shows the same `pin-sha256` as ayna. Any user name will do.
 
