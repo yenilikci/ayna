@@ -9,15 +9,16 @@ use crate::areas;
 use crate::keys::{self, Key};
 use crate::pixels::PixelFormat;
 use crate::rfb::{self, Cursor, Error, Message, Size, Update};
+use crate::wire::Wire;
 use crate::zrle::Zrle;
 
 /// The shortest time between two updates.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(33);
 /// How long to wait for a message before looking at the screen again.
 const POLL: Duration = Duration::from_millis(10);
-/// A viewer that is silent for this long in the handshake, or does not take an
-/// update for this long, is gone.
-const PATIENCE: Duration = Duration::from_secs(10);
+/// How long a viewer may take to come in. The person in front of it may have to
+/// answer questions first.
+const ENTRY: Duration = Duration::from_secs(120);
 
 /// Something the viewer does to this computer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,27 +51,28 @@ pub(crate) trait Desktop {
     fn send(&mut self, input: Input);
 }
 
+/// Lets a viewer in, or not.
+pub(crate) fn admit(stream: TcpStream) -> Result<Wire, Error> {
+    let mut wire = Wire::new(stream, ENTRY)?;
+    let minor = rfb::agree_on_version(&mut wire)?;
+    rfb::admit_anyone(&mut wire, minor)?;
+    Ok(wire)
+}
+
 /// Serves one viewer until it leaves.
-pub(crate) fn serve(
-    mut stream: TcpStream,
-    size: Size,
-    desktop: &mut impl Desktop,
-) -> Result<(), Error> {
-    stream.set_nodelay(true)?;
-    stream.set_write_timeout(Some(PATIENCE))?;
-    stream.set_read_timeout(Some(PATIENCE))?;
-    rfb::handshake(&mut stream, size)?;
-    stream.set_read_timeout(Some(POLL))?;
+pub(crate) fn serve(mut wire: Wire, size: Size, desktop: &mut impl Desktop) -> Result<(), Error> {
+    rfb::start(&mut wire, size)?;
+    wire.keep(POLL)?;
 
     let mut held = Held::default();
-    let result = exchange(&mut stream, size, desktop, &mut held);
+    let result = exchange(&mut wire, size, desktop, &mut held);
     // Whatever ended the session, leave no key or button pressed.
     held.release(desktop);
     result
 }
 
 fn exchange(
-    stream: &mut TcpStream,
+    stream: &mut Wire,
     size: Size,
     desktop: &mut impl Desktop,
     held: &mut Held,
@@ -383,7 +385,7 @@ mod tests {
             changes,
             inputs: input_sender,
         };
-        let session = thread::spawn(move || serve(server, SIZE, &mut desktop));
+        let session = thread::spawn(move || serve(admit(server)?, SIZE, &mut desktop));
         stream.write_all(b"RFB 003.008\n\x01\x01").unwrap();
         stream.read_exact(&mut [0; 12 + 2 + 4 + 28]).unwrap();
         Viewer {

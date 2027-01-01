@@ -9,6 +9,7 @@ mod pixels;
 mod rfb;
 mod session;
 mod win;
+mod wire;
 mod zrle;
 
 use std::convert::Infallible;
@@ -59,8 +60,9 @@ fn run(port: u16) -> Result<Infallible, Error> {
 }
 
 fn show_screen(stream: TcpStream) -> Result<(), Error> {
+    let wire = session::admit(stream)?;
     let mut screen = Screen::new()?;
-    session::serve(stream, screen.size(), &mut screen)
+    session::serve(wire, screen.size(), &mut screen)
 }
 
 #[cfg(test)]

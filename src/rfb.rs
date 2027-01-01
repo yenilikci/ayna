@@ -45,36 +45,51 @@ pub(crate) struct Size {
     pub(crate) height: u16,
 }
 
-/// Agrees on a version and describes the screen. There is no password: only
-/// this computer can connect.
-pub(crate) fn handshake(stream: &mut (impl Read + Write), size: Size) -> Result<(), Error> {
+/// The security type of a session without a password.
+const NONE: u8 = 1;
+
+/// Agrees on a version of the protocol. Returns its minor number: 3, 7 or 8.
+pub(crate) fn agree_on_version(stream: &mut (impl Read + Write)) -> Result<u8, Error> {
     stream.write_all(b"RFB 003.008\n")?;
     let mut version = [0; 12];
     stream.read_exact(&mut version)?;
-    let minor = match &version {
-        b"RFB 003.008\n" => 8,
-        b"RFB 003.007\n" => 7,
+    match &version {
+        b"RFB 003.008\n" => Ok(8),
+        b"RFB 003.007\n" => Ok(7),
         // The RFC says to treat every other version as 3.3.
-        [b'R', b'F', b'B', b' ', _, _, _, b'.', _, _, _, b'\n'] => 3,
-        _ => return Err(Error::Version),
-    };
-    if minor == 3 {
-        stream.write_all(&1_u32.to_be_bytes())?;
-    } else {
-        // One security type: 1, which is none.
-        stream.write_all(&[1, 1])?;
-        let mut chosen = [0];
-        stream.read_exact(&mut chosen)?;
-        if chosen != [1] {
-            return Err(Error::Security(chosen[0]));
-        }
-        if minor == 8 {
-            stream.write_all(&0_u32.to_be_bytes())?;
-        }
+        [b'R', b'F', b'B', b' ', _, _, _, b'.', _, _, _, b'\n'] => Ok(3),
+        _ => Err(Error::Version),
     }
-    // Whether to share the screen with other clients. There are none.
-    stream.read_exact(&mut [0])?;
+}
 
+/// Lets any viewer in, without a password.
+pub(crate) fn admit_anyone(stream: &mut (impl Read + Write), minor: u8) -> Result<(), Error> {
+    if minor == 3 {
+        stream.write_all(&u32::from(NONE).to_be_bytes())?;
+        return Ok(());
+    }
+    offer_security(stream, NONE)?;
+    if minor == 8 {
+        stream.write_all(&0_u32.to_be_bytes())?;
+    }
+    Ok(())
+}
+
+/// Offers one security type, which the viewer has to choose.
+pub(crate) fn offer_security(stream: &mut (impl Read + Write), kind: u8) -> Result<(), Error> {
+    stream.write_all(&[1, kind])?;
+    let mut chosen = [0];
+    stream.read_exact(&mut chosen)?;
+    if chosen != [kind] {
+        return Err(Error::Security(chosen[0]));
+    }
+    Ok(())
+}
+
+/// Tells a viewer that may come in what it will see.
+pub(crate) fn start(stream: &mut (impl Read + Write), size: Size) -> Result<(), Error> {
+    // Whether to share the screen with other viewers. ayna never does.
+    stream.read_exact(&mut [0])?;
     let mut init = Vec::new();
     init.extend(size.width.to_be_bytes());
     init.extend(size.height.to_be_bytes());
@@ -295,7 +310,9 @@ mod tests {
             answers,
             received: Vec::new(),
         };
-        handshake(&mut client, SIZE)?;
+        let minor = agree_on_version(&mut client)?;
+        admit_anyone(&mut client, minor)?;
+        start(&mut client, SIZE)?;
         Ok(client.received)
     }
 
