@@ -10,6 +10,8 @@ A small VNC server for Windows, encrypted on the network
 cargo install --locked --git https://github.com/yenilikci/ayna
 ```
 
+If you copy `ayna.exe` somewhere else, give it a folder of its own, not the one for downloads. Windows loads some libraries from the folder of a program first, so a bad file next to it would run as part of ayna.
+
 ## Usage
 
 ```sh
