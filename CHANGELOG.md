@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-02
+
 ### Security
 
 - The file with the hash of the password is much harder to guess the password from: the hash has a salt and is slow (PBKDF2, 600,000 rounds). Your password stays the same. ayna changes the file when it starts, and older versions cannot read it after that.
