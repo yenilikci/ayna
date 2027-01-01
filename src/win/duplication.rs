@@ -4,14 +4,13 @@
 //! These are COM objects: a pointer to a table of functions, which are called by
 //! their place in it. The places come from the headers of the Windows SDK.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::io;
 use std::ptr::{NonNull, null, null_mut};
 
-use super::Handle;
+use super::{Handle, check, find};
 use crate::rfb::Size;
 
-const SEARCH_SYSTEM32: u32 = 0x800;
 const SM_CMONITORS: i32 = 80;
 const WAIT_TIMEOUT: i32 = i32::from_ne_bytes(0x887a_0027_u32.to_ne_bytes());
 const D3D_DRIVER_TYPE_UNKNOWN: i32 = 0;
@@ -39,12 +38,6 @@ static TEXTURE: Guid = Guid(
     0x4e89,
     [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c],
 );
-
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
-    fn GetProcAddress(library: Handle, name: *const i8) -> Handle;
-}
 
 type CreateFactory = unsafe extern "system" fn(*const Guid, *mut Handle) -> i32;
 type CreateDevice = unsafe extern "system" fn(
@@ -142,14 +135,6 @@ struct Mapped {
     layer_bytes: u32,
 }
 
-/// Turns an `HRESULT` into an error.
-fn check(result: i32) -> io::Result<()> {
-    if result < 0 {
-        return Err(io::Error::from_raw_os_error(result));
-    }
-    Ok(())
-}
-
 /// A COM object that this owns one reference to.
 #[derive(Debug)]
 struct Com(NonNull<c_void>);
@@ -207,31 +192,6 @@ impl Drop for Com {
         // SAFETY: this is `IUnknown::Release`, and this reference is not used again.
         unsafe { self.function::<Function>(2)(self.pointer()) };
     }
-}
-
-/// Finds a function in a library of Windows. The libraries are not linked,
-/// because the GNU toolchain has no import libraries for them.
-///
-/// # Safety
-///
-/// `F` must be the type of that function.
-unsafe fn find<F: Copy>(library: &str, name: &CStr) -> io::Result<F> {
-    const { assert!(size_of::<F>() == size_of::<Handle>()) };
-    let library: Vec<u16> = library.encode_utf16().chain([0]).collect();
-    // SAFETY: both names end with a zero. Only the folder of Windows is searched.
-    let function = unsafe {
-        let library = LoadLibraryExW(library.as_ptr(), null_mut(), SEARCH_SYSTEM32);
-        if library.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        GetProcAddress(library, name.as_ptr().cast())
-    };
-    if function.is_null() {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: the sizes are equal, and the caller knows the type. The library is
-    // never unloaded.
-    Ok(unsafe { std::mem::transmute_copy(&function) })
 }
 
 /// The pictures of all monitors.

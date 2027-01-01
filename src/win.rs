@@ -7,9 +7,11 @@
     reason = "only Windows can show the screen and press keys"
 )]
 
+#[cfg_attr(not(test), expect(dead_code, reason = "the next change uses it"))]
+pub(crate) mod crypto;
 mod duplication;
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_void};
 use std::io;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
@@ -20,6 +22,8 @@ use crate::session::{Desktop, Input};
 use crate::win::duplication::Duplication;
 
 type Handle = *mut c_void;
+
+const SEARCH_SYSTEM32: u32 = 0x800;
 
 /// How long to take slow pictures before trying the fast way again.
 const RETRY: Duration = Duration::from_secs(2);
@@ -182,6 +186,45 @@ struct RawKey {
     flags: u32,
     time: u32,
     extra: usize,
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
+    fn GetProcAddress(library: Handle, name: *const i8) -> Handle;
+}
+
+/// Turns an `HRESULT` into an error.
+fn check(result: i32) -> io::Result<()> {
+    if result < 0 {
+        return Err(io::Error::from_raw_os_error(result));
+    }
+    Ok(())
+}
+
+/// Finds a function in a library of Windows. The libraries are not linked,
+/// because the GNU toolchain has no import libraries for them.
+///
+/// # Safety
+///
+/// `F` must be the type of that function.
+unsafe fn find<F: Copy>(library: &str, name: &CStr) -> io::Result<F> {
+    const { assert!(size_of::<F>() == size_of::<Handle>()) };
+    let library: Vec<u16> = library.encode_utf16().chain([0]).collect();
+    // SAFETY: both names end with a zero. Only the folder of Windows is searched.
+    let function = unsafe {
+        let library = LoadLibraryExW(library.as_ptr(), null_mut(), SEARCH_SYSTEM32);
+        if library.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        GetProcAddress(library, name.as_ptr().cast())
+    };
+    if function.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the sizes are equal, and the caller knows the type. The library is
+    // never unloaded.
+    Ok(unsafe { std::mem::transmute_copy(&function) })
 }
 
 /// Makes Windows give real pixels, whatever the display scaling. Call it before
