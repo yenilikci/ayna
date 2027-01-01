@@ -13,7 +13,7 @@ Download the `.zip` for 64-bit Windows from the [latest release](https://github.
 Or build it with Rust:
 
 ```sh
-cargo install --locked --git https://github.com/yenilikci/ayna
+cargo install --locked ayna
 ```
 
 Give `ayna.exe` a folder of its own, not the one for downloads. Windows loads some libraries from the folder of a program first, so a bad file next to it would run as part of ayna.
