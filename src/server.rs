@@ -45,9 +45,11 @@ impl Server {
     ) -> ! {
         let server = Arc::new(self);
         loop {
-            // A viewer that is gone already is an error here. It is not the last one.
+            // A viewer that is gone already is an error here.
             let (stream, viewer) = match listener.accept() {
                 Ok(accepted) => accepted,
+                // Somebody who does this all the time must not slow others down.
+                Err(err) if err.kind() == ErrorKind::ConnectionReset => continue,
                 Err(err) => {
                     eprintln!("error: {err}");
                     thread::sleep(Duration::from_millis(100));
