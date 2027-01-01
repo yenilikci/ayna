@@ -1,0 +1,124 @@
+//! Finds the parts of the screen that changed.
+
+use crate::rfb::Size;
+
+/// The width and height of the squares that are compared. ZRLE uses the same.
+pub(crate) const TILE: u16 = 64;
+
+/// A rectangle on the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Area {
+    pub(crate) x: u16,
+    pub(crate) y: u16,
+    pub(crate) size: Size,
+}
+
+impl Area {
+    /// The rows of pixels of this area in a `frame` that is `width` pixels wide.
+    pub(crate) fn rows(self, frame: &[u8], width: u16) -> impl Iterator<Item = &[u8]> {
+        let start = usize::from(self.x) * 4;
+        let end = start + usize::from(self.size.width) * 4;
+        frame
+            .chunks_exact(usize::from(width) * 4)
+            .skip(self.y.into())
+            .take(self.size.height.into())
+            .map(move |row| &row[start..end])
+    }
+}
+
+/// Finds where `new` differs from `old`: whole tiles, joined from left to right.
+/// If `old` is empty, everything does.
+pub(crate) fn changed(old: &[u8], new: &[u8], size: Size) -> Vec<Area> {
+    if old.len() != new.len() {
+        return vec![Area { x: 0, y: 0, size }];
+    }
+    let row = usize::from(size.width) * 4;
+    let band = row * usize::from(TILE);
+    let tile = usize::from(TILE) * 4;
+    let mut areas = Vec::new();
+    let mut differs = vec![false; usize::from(size.width.div_ceil(TILE))];
+    let bands = old.chunks(band).zip(new.chunks(band));
+    for ((old, new), y) in bands.zip((0..size.height).step_by(TILE.into())) {
+        differs.fill(false);
+        for (old, new) in old.chunks_exact(row).zip(new.chunks_exact(row)) {
+            if old == new {
+                continue;
+            }
+            for ((old, new), differs) in old.chunks(tile).zip(new.chunks(tile)).zip(&mut differs) {
+                *differs |= old != new;
+            }
+        }
+        let height = TILE.min(size.height - y);
+        let mut joined: Option<Area> = None;
+        for (differs, x) in differs.iter().zip((0..size.width).step_by(TILE.into())) {
+            if !differs {
+                areas.extend(joined.take());
+                continue;
+            }
+            let width = TILE.min(size.width - x);
+            let area = joined.get_or_insert(Area {
+                x,
+                y,
+                size: Size { width: 0, height },
+            });
+            area.size.width += width;
+        }
+        areas.extend(joined);
+    }
+    areas
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIZE: Size = Size {
+        width: 200,
+        height: 100,
+    };
+
+    fn area(x: u16, y: u16, width: u16, height: u16) -> Area {
+        let size = Size { width, height };
+        Area { x, y, size }
+    }
+
+    fn changed_at(places: &[(usize, usize)]) -> Vec<Area> {
+        let old = vec![0; 200 * 100 * 4];
+        let mut new = old.clone();
+        for (x, y) in places {
+            new[(y * 200 + x) * 4] = 1;
+        }
+        changed(&old, &new, SIZE)
+    }
+
+    #[test]
+    fn finds_nothing_in_equal_frames() {
+        assert_eq!(changed_at(&[]), []);
+    }
+
+    #[test]
+    fn a_new_viewer_gets_everything() {
+        let new = vec![0; 200 * 100 * 4];
+        assert_eq!(changed(&[], &new, SIZE), [area(0, 0, 200, 100)]);
+    }
+
+    #[test]
+    fn joins_tiles_side_by_side_and_cuts_them_at_the_edges() {
+        assert_eq!(changed_at(&[(63, 0), (64, 63)]), [area(0, 0, 128, 64)]);
+        assert_eq!(
+            changed_at(&[(0, 5), (199, 5), (199, 99)]),
+            [
+                area(0, 0, 64, 64),
+                area(192, 0, 8, 64),
+                area(192, 64, 8, 36)
+            ]
+        );
+    }
+
+    #[test]
+    fn gives_the_rows_of_an_area() {
+        let frame: Vec<u8> = (0..3 * 2).flat_map(|pixel| [pixel; 4]).collect();
+        let rows: Vec<_> = area(1, 1, 2, 1).rows(&frame, 3).collect();
+        assert_eq!(rows, [[4, 4, 4, 4, 5, 5, 5, 5]]);
+    }
+}

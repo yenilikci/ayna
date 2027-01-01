@@ -5,9 +5,10 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+use crate::areas;
 use crate::keys::{self, Key};
 use crate::pixels::PixelFormat;
-use crate::rfb::{self, Error, Message, Size};
+use crate::rfb::{self, Error, Message, Size, Update};
 
 /// The shortest time between two updates.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(33);
@@ -71,7 +72,7 @@ fn exchange(
     // Bytes of a clipboard that are still to come, and are not used.
     let mut skip = 0_usize;
     let mut format = PixelFormat::NATIVE;
-    let mut announce_raw_keys = false;
+    let mut offer_raw_keys = false;
     // The update the viewer waits for, and whether it wants only changes.
     let mut wanted: Option<bool> = None;
     let mut next_update = Instant::now();
@@ -103,7 +104,7 @@ fn exchange(
                     format = new;
                     shown.clear();
                 }
-                Message::Encodings { raw_keys } => announce_raw_keys = raw_keys,
+                Message::Encodings(list) => offer_raw_keys = list.contains(&rfb::RAW_KEYS),
                 Message::UpdateRequest { incremental } => {
                     wanted = Some(incremental && wanted.unwrap_or(true));
                 }
@@ -131,14 +132,22 @@ fn exchange(
         }
         next_update = Instant::now() + UPDATE_INTERVAL;
         desktop.grab(&mut frame)?;
-        if incremental && !announce_raw_keys && frame == shown {
-            continue;
+        if !incremental {
+            shown.clear();
         }
-        // shortcut: sends the whole screen, which needs a fast connection; send
-        // only what changed before anything but this computer can connect.
-        stream.write_all(&rfb::update(size, &frame, format, announce_raw_keys))?;
+        let mut update = Update::new();
+        if offer_raw_keys {
+            update.offer_raw_keys();
+        }
+        for area in areas::changed(&shown, &frame, size) {
+            update.raw(area, &frame, size.width, format);
+        }
+        let Some(update) = update.finish() else {
+            continue;
+        };
+        stream.write_all(&update)?;
         std::mem::swap(&mut frame, &mut shown);
-        announce_raw_keys = false;
+        offer_raw_keys = false;
         wanted = None;
     }
 }

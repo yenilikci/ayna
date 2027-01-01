@@ -4,10 +4,13 @@
 
 use std::io::{self, Read, Write};
 
+use crate::areas::Area;
 use crate::pixels::PixelFormat;
 
+/// The encoding of pixels as they are.
+const RAW: i32 = 0;
 /// Tells the client that it can send the scan code of each key.
-const RAW_KEYS: i32 = -258;
+pub(crate) const RAW_KEYS: i32 = -258;
 
 /// Why a session ended early.
 #[derive(Debug, thiserror::Error)]
@@ -27,7 +30,7 @@ pub(crate) enum Error {
 }
 
 /// A width and height in pixels.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Size {
     pub(crate) width: u16,
     pub(crate) height: u16,
@@ -77,9 +80,8 @@ pub(crate) fn handshake(stream: &mut (impl Read + Write), size: Size) -> Result<
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Message {
     PixelFormat(PixelFormat),
-    Encodings {
-        raw_keys: bool,
-    },
+    /// The encodings the client understands.
+    Encodings(Vec<i32>),
     UpdateRequest {
         incremental: bool,
     },
@@ -112,10 +114,13 @@ pub(crate) fn parse(data: &[u8]) -> Result<Option<(Message, usize)>, Error> {
             let Some(list) = rest.get(..size) else {
                 return Ok(None);
             };
-            let raw_keys = list.chunks_exact(4).any(|e| e == RAW_KEYS.to_be_bytes());
-            (Message::Encodings { raw_keys }, 4 + size)
+            let encodings = list
+                .chunks_exact(4)
+                .map(|e| i32::from_be_bytes([e[0], e[1], e[2], e[3]]))
+                .collect();
+            (Message::Encodings(encodings), 4 + size)
         }
-        // The area is ignored: an update always has the whole screen.
+        // The area is ignored: an update can have any part of the screen.
         [3, incremental, _, _, _, _, _, _, _, _, ..] => {
             let incremental = incremental != 0;
             (Message::UpdateRequest { incremental }, 10)
@@ -155,22 +160,49 @@ pub(crate) fn parse(data: &[u8]) -> Result<Option<(Message, usize)>, Error> {
     Ok(Some(message))
 }
 
-/// Builds an update with the whole screen. `raw_keys` also tells the client
-/// that it can send scan codes.
-pub(crate) fn update(size: Size, pixels: &[u8], format: PixelFormat, raw_keys: bool) -> Vec<u8> {
-    let mut out = Vec::with_capacity(pixels.len() + 32);
-    out.extend([0, 0, 0, 1 + u8::from(raw_keys)]);
-    if raw_keys {
-        out.extend([0; 8]);
-        out.extend(RAW_KEYS.to_be_bytes());
+/// An update that is being built.
+#[derive(Debug)]
+pub(crate) struct Update {
+    data: Vec<u8>,
+    parts: u16,
+}
+
+impl Update {
+    pub(crate) fn new() -> Self {
+        Self {
+            data: vec![0; 4],
+            parts: 0,
+        }
     }
-    out.extend([0; 4]);
-    out.extend(size.width.to_be_bytes());
-    out.extend(size.height.to_be_bytes());
-    // Encoding 0: the pixels as they are.
-    out.extend([0; 4]);
-    format.write(pixels, &mut out);
-    out
+
+    /// Adds a part and returns where its content goes.
+    fn part(&mut self, area: Area, encoding: i32) -> &mut Vec<u8> {
+        self.parts += 1;
+        for number in [area.x, area.y, area.size.width, area.size.height] {
+            self.data.extend(number.to_be_bytes());
+        }
+        self.data.extend(encoding.to_be_bytes());
+        &mut self.data
+    }
+
+    /// Tells the client that it can send scan codes.
+    pub(crate) fn offer_raw_keys(&mut self) {
+        self.part(Area::default(), RAW_KEYS);
+    }
+
+    /// Adds the pixels of `area` in a `frame` that is `width` pixels wide.
+    pub(crate) fn raw(&mut self, area: Area, frame: &[u8], width: u16, format: PixelFormat) {
+        let out = self.part(area, RAW);
+        for row in area.rows(frame, width) {
+            format.write(row, out);
+        }
+    }
+
+    /// The bytes to send, or `None` if nothing was added.
+    pub(crate) fn finish(mut self) -> Option<Vec<u8>> {
+        self.data[2..4].copy_from_slice(&self.parts.to_be_bytes());
+        (self.parts > 0).then_some(self.data)
+    }
 }
 
 #[cfg(test)]
@@ -249,7 +281,7 @@ mod tests {
             (&format, Message::PixelFormat(PixelFormat::NATIVE)),
             (
                 &[2, 0, 0, 2, 0, 0, 0, 0, 0xff, 0xff, 0xfe, 0xfe],
-                Message::Encodings { raw_keys: true },
+                Message::Encodings(vec![0, RAW_KEYS]),
             ),
             (
                 &[3, 1, 0, 0, 0, 0, 2, 128, 1, 224],
@@ -333,21 +365,21 @@ mod tests {
 
     #[test]
     fn builds_an_update() {
+        assert!(Update::new().finish().is_none());
+        let mut update = Update::new();
+        update.offer_raw_keys();
         let size = Size {
             width: 1,
-            height: 1,
+            height: 2,
         };
-        let plain = update(size, &[1, 2, 3, 0], PixelFormat::NATIVE, false);
-        assert_eq!(
-            plain,
-            [0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 2, 3, 0]
-        );
-        let keys = update(size, &[1, 2, 3, 0], PixelFormat::NATIVE, true);
-        assert_eq!(keys[..4], [0, 0, 0, 2]);
-        assert_eq!(
-            keys[4..16],
-            [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xfe, 0xfe]
-        );
-        assert_eq!(keys[16..], plain[4..]);
+        let frame = [0, 0, 0, 0, 1, 2, 3, 0, 0, 0, 0, 0, 4, 5, 6, 0];
+        update.raw(Area { x: 1, y: 0, size }, &frame, 2, PixelFormat::NATIVE);
+        let expected = [
+            &[0, 0, 0, 2][..],
+            &[0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xfe, 0xfe],
+            &[0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 0, 0],
+            &[1, 2, 3, 0, 4, 5, 6, 0],
+        ];
+        assert_eq!(update.finish().unwrap(), expected.concat());
     }
 }

@@ -3,6 +3,7 @@
 #[cfg(not(windows))]
 compile_error!("ayna runs only on Windows");
 
+mod areas;
 mod keys;
 mod pixels;
 mod rfb;
