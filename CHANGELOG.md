@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- Text takes about a third less data.
+- Text takes about a third less data, and what is scrolled up or down takes about a tenth: the viewer copies what it has already.
 - ayna uses less of the processor: it looks only at the rows that changed, and where Windows does not say what changed, it looks twice a second instead of 30 times while nothing happens.
 
 ## [0.5.0] - 2027-01-01

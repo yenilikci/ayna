@@ -7,11 +7,14 @@ use std::num::NonZeroUsize;
 
 use crate::areas::Area;
 use crate::clipboard;
+use crate::moves::Move;
 use crate::pixels::PixelFormat;
 use crate::zrle::Zrle;
 
 /// The encoding of pixels as they are.
 const RAW: i32 = 0;
+/// The encoding that says where the client has the pixels already.
+pub(crate) const COPY: i32 = 1;
 /// The encoding that `Zrle` writes.
 pub(crate) const ZRLE: i32 = 16;
 /// Tells the client that it can send the scan code of each key.
@@ -277,6 +280,13 @@ impl Update {
         for row in area.rows(frame, width) {
             format.write(row, out);
         }
+    }
+
+    /// Tells the client to copy pixels that it has.
+    pub(crate) fn copy(&mut self, moved: Move) {
+        let out = self.part(moved.to, COPY);
+        out.extend(moved.to.x.to_be_bytes());
+        out.extend(moved.from.to_be_bytes());
     }
 
     /// Like `raw`, but smaller.

@@ -7,6 +7,7 @@ mod areas;
 mod clipboard;
 mod guard;
 mod keys;
+mod moves;
 mod password;
 mod pixels;
 #[cfg(test)]

@@ -10,6 +10,7 @@ use crate::areas;
 use crate::clipboard::{self, News};
 use crate::guard::Guard;
 use crate::keys::{self, Key};
+use crate::moves;
 use crate::pixels::PixelFormat;
 use crate::rfb::{self, Cursor, Error, Message, Size, Update};
 use crate::wire::{Connection, Wire};
@@ -330,7 +331,17 @@ impl Picture {
 
     fn add_changes(&mut self, frame: &[u8], update: &mut Update) -> Result<(), Error> {
         let width = self.size.width;
-        let areas = areas::changed(&self.shown, frame, self.size, &self.behind);
+        let mut areas = areas::changed(&self.shown, frame, self.size, &self.behind);
+        if self.knows(rfb::COPY) {
+            let moves = moves::find(&self.shown, frame, self.size, &areas);
+            for moved in &moves {
+                update.copy(*moved);
+                moved.apply(&mut self.shown, width);
+            }
+            if !moves.is_empty() {
+                areas = areas::changed(&self.shown, frame, self.size, &self.behind);
+            }
+        }
         self.shown.resize(frame.len(), 0);
         for area in areas {
             if self.knows(rfb::ZRLE) {
