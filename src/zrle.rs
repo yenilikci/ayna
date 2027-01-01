@@ -10,7 +10,9 @@ use crate::pixels::PixelFormat;
 use crate::rfb::Size;
 
 /// A tile with more colours than this is written pixel by pixel.
-const MOST_COLOURS: usize = 16;
+const MOST_COLOURS: usize = 127;
+/// With more colours than this, the palette is followed by runs.
+const MOST_PACKED: usize = 16;
 
 /// The encoder of one viewer. The viewer unpacks everything as one stream, so
 /// this has to live as long as the connection.
@@ -75,9 +77,15 @@ impl Zrle {
             return;
         };
         // A palette of one colour is a tile of that colour, and nothing follows.
-        self.tile.push(palette.len().to_le_bytes()[0]);
+        let runs = palette.len() > MOST_PACKED;
+        let count = palette.len().to_le_bytes()[0];
+        self.tile.push(if runs { count | 0x80 } else { count });
         for colour in &palette {
             format.write_compact(colour, &mut self.tile);
+        }
+        if runs {
+            self.write_runs();
+            return;
         }
         let bits = match palette.len() {
             1 => return,
@@ -91,6 +99,21 @@ impl Zrle {
                 // The first pixel has the highest bits, in a last byte too.
                 self.tile.push(used << (8 - bits * places.len()));
             }
+        }
+    }
+
+    /// Writes the places as runs, for a palette that is too large for less than a
+    /// byte for each pixel.
+    fn write_runs(&mut self) {
+        for run in self.places.chunk_by(|a, b| a == b) {
+            if let [place] = run {
+                self.tile.push(*place);
+                continue;
+            }
+            self.tile.push(run[0] | 0x80);
+            let rest = run.len() - 1;
+            self.tile.resize(self.tile.len() + rest / 255, 255);
+            self.tile.push((rest % 255).to_le_bytes()[0]);
         }
     }
 
@@ -185,7 +208,9 @@ mod tests {
             for left in (0..width).step_by(64) {
                 let kind = usize::from(plain.next().unwrap());
                 let mut pixel = || plain.by_ref().take(size).collect::<Vec<_>>();
-                let palette: Vec<_> = (0..kind).map(|_| pixel()).collect();
+                let palette: Vec<_> = (0..kind % 128).map(|_| pixel()).collect();
+                // The place of the colour of a run, and how many pixels are left.
+                let (mut run, mut run_left) = (0, 0);
                 let bits = [8, 0, 1, 2, 2].get(kind).copied().unwrap_or(4);
                 for y in top..height.min(top + 64) {
                     let (mut byte, mut left_bits) = (0, 0);
@@ -193,6 +218,19 @@ mod tests {
                         pixels[y * width + x] = match kind {
                             0 => plain.by_ref().take(size).collect(),
                             1 => palette[0].clone(),
+                            130.. => {
+                                if run_left == 0 {
+                                    let place = usize::from(plain.next().unwrap());
+                                    (run, run_left) = (place % 128, 1);
+                                    let mut more = if place < 128 { 0 } else { 255 };
+                                    while more == 255 {
+                                        more = usize::from(plain.next().unwrap());
+                                        run_left += more;
+                                    }
+                                }
+                                run_left -= 1;
+                                palette[run].clone()
+                            }
                             _ => {
                                 if left_bits == 0 {
                                     (byte, left_bits) = (plain.next().unwrap(), 8);
@@ -214,7 +252,7 @@ mod tests {
         let mut zrle = Zrle::new();
         let mut zlib = Decompress::new(true);
         // One stream for all of them, as in a real session.
-        for colours in [1, 2, 3, 4, 5, 16, 17, 60_000] {
+        for colours in [1, 2, 3, 4, 5, 16, 17, 127, 128, 60_000] {
             let frame = picture(colours);
             let mut out = Vec::new();
             zrle.write(ALL, &frame, WIDTH, PixelFormat::NATIVE, &mut out)
@@ -225,6 +263,45 @@ mod tests {
                 "{colours} colours"
             );
         }
+    }
+
+    #[test]
+    fn writes_runs_of_every_length() {
+        // 20 colours in the first row, and runs that end in every possible way.
+        let mut frame = picture(20);
+        let mut at = 20;
+        for (colour, length) in [1, 2, 3, 254, 255, 256, 257, 510, 511, 512]
+            .iter()
+            .enumerate()
+        {
+            let colour = frame[colour * 4..][..4].to_vec();
+            for pixel in frame[at * 4..].chunks_exact_mut(4).take(*length) {
+                pixel.copy_from_slice(&colour);
+            }
+            at += length;
+        }
+        let area = Area {
+            size: Size {
+                width: 64,
+                height: 64,
+            },
+            ..ALL
+        };
+        let mut out = Vec::new();
+        Zrle::new()
+            .write(
+                area,
+                &frame[..64 * 64 * 4],
+                64,
+                PixelFormat::NATIVE,
+                &mut out,
+            )
+            .unwrap();
+        let expected: Vec<_> = frame[..64 * 64 * 4]
+            .chunks(4)
+            .map(|pixel| pixel[..3].to_vec())
+            .collect();
+        assert_eq!(unpack(&mut Decompress::new(true), &out, area, 3), expected);
     }
 
     #[test]

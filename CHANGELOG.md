@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Changed
+
+- Text takes about a third less data.
+
 ## [0.5.0] - 2027-01-01
 
 ### Added
