@@ -1,5 +1,6 @@
 //! A small VNC server for Windows that only this computer can reach
 
+mod keys;
 mod pixels;
 mod rfb;
 
