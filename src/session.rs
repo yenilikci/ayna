@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::TcpStream;
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use crate::areas;
@@ -16,6 +17,8 @@ use crate::zrle::Zrle;
 
 /// The shortest time between two updates.
 const UPDATE_INTERVAL: Duration = Duration::from_millis(33);
+/// The same while nothing happens, if each look costs the processor a lot.
+const IDLE_INTERVAL: Duration = Duration::from_millis(500);
 /// How long to wait for a message before looking at the screen again.
 const POLL: Duration = Duration::from_millis(10);
 /// How long a viewer may take to come in. The person in front of it may have to
@@ -40,9 +43,9 @@ pub(crate) enum Input {
 
 /// The computer that is shown.
 pub(crate) trait Desktop {
-    /// Takes a new picture of the screen. Returns `false` if it is surely the
-    /// same as the last one.
-    fn look(&mut self) -> Result<bool, Error>;
+    /// Takes a new picture of the screen. All rows that differ from the last one
+    /// are among those it returns.
+    fn look(&mut self) -> Result<Range<u16>, Error>;
     /// The size of the last picture.
     fn size(&self) -> Size;
     /// The pixels of the last picture.
@@ -102,6 +105,7 @@ fn exchange(
     // The update the viewer waits for, and whether it wants only changes.
     let mut wanted: Option<bool> = None;
     let mut next_update = Instant::now();
+    let mut interval = UPDATE_INTERVAL;
 
     loop {
         match stream.read(&mut chunk) {
@@ -123,6 +127,11 @@ fn exchange(
                 break;
             };
             used += length;
+            if matches!(message, Message::Key { .. } | Message::Pointer { .. }) {
+                // The screen is about to change.
+                interval = UPDATE_INTERVAL;
+                next_update = next_update.min(Instant::now() + interval);
+            }
             match message {
                 Message::PixelFormat(format) => picture.set_format(format),
                 Message::Encodings(list) => {
@@ -174,11 +183,14 @@ fn exchange(
         stream.flush()?;
 
         let Some(incremental) = wanted else { continue };
-        if Instant::now() < next_update {
+        let started = Instant::now();
+        if started < next_update {
             continue;
         }
-        next_update = Instant::now() + UPDATE_INTERVAL;
-        if let Some(update) = picture.update(incremental, desktop)? {
+        let update = picture.update(incremental, desktop)?;
+        interval = picture.next_interval(interval);
+        next_update = started + interval;
+        if let Some(update) = update {
             stream.write_all(&update)?;
             stream.flush()?;
             wanted = None;
@@ -217,8 +229,8 @@ struct Picture {
     size: Size,
     /// The pixels the viewer has. Empty if it needs all of them.
     shown: Vec<u8>,
-    /// Set if the screen can differ from `shown`.
-    behind: bool,
+    /// The rows where the screen can differ from `shown`.
+    behind: Range<u16>,
     format: PixelFormat,
     /// What the viewer understands.
     encodings: Vec<i32>,
@@ -228,6 +240,8 @@ struct Picture {
     cursor: Cursor,
     /// Set until the viewer has seen `cursor`, if it draws the pointer itself.
     send_cursor: bool,
+    /// Set if the last look had to compare the whole screen and found nothing new.
+    looked_in_vain: bool,
 }
 
 impl Picture {
@@ -235,13 +249,14 @@ impl Picture {
         Self {
             size,
             shown: Vec::new(),
-            behind: true,
+            behind: 0..size.height,
             format: PixelFormat::NATIVE,
             encodings: Vec::new(),
             zrle: Zrle::new(),
             offer_raw_keys: false,
             cursor: Cursor::default(),
             send_cursor: false,
+            looked_in_vain: false,
         }
     }
 
@@ -268,8 +283,10 @@ impl Picture {
         incremental: bool,
         desktop: &mut impl Desktop,
     ) -> Result<Option<Vec<u8>>, Error> {
-        self.behind |= desktop.look()?;
+        let rows = desktop.look()?;
         let size = desktop.size();
+        self.looked_in_vain = rows == (0..size.height);
+        self.behind = areas::join(self.behind.clone(), rows);
         if !incremental {
             self.shown.clear();
         }
@@ -293,16 +310,27 @@ impl Picture {
         if std::mem::take(&mut self.send_cursor) {
             update.cursor(&self.cursor, self.format);
         }
-        if self.behind || self.shown.is_empty() {
+        if !self.behind.is_empty() || self.shown.is_empty() {
             self.add_changes(desktop.pixels(), &mut update)?;
-            self.behind = false;
+            self.behind = 0..0;
         }
-        Ok(update.finish())
+        let update = update.finish();
+        self.looked_in_vain &= update.is_none();
+        Ok(update)
+    }
+
+    /// How long to wait after the last look, which came after `interval`.
+    fn next_interval(&self, interval: Duration) -> Duration {
+        if self.looked_in_vain {
+            (interval * 5 / 4).min(IDLE_INTERVAL)
+        } else {
+            UPDATE_INTERVAL
+        }
     }
 
     fn add_changes(&mut self, frame: &[u8], update: &mut Update) -> Result<(), Error> {
         let width = self.size.width;
-        let areas = areas::changed(&self.shown, frame, self.size);
+        let areas = areas::changed(&self.shown, frame, self.size, &self.behind);
         self.shown.resize(frame.len(), 0);
         for area in areas {
             if self.knows(rfb::ZRLE) {
@@ -456,9 +484,10 @@ mod tests {
     }
 
     impl Desktop for Painting {
-        fn look(&mut self) -> Result<bool, Error> {
+        fn look(&mut self) -> Result<Range<u16>, Error> {
             self.notice();
-            Ok(std::mem::take(&mut self.changed))
+            let changed = std::mem::take(&mut self.changed);
+            Ok(0..if changed { self.size.height } else { 0 })
         }
 
         fn size(&self) -> Size {
@@ -566,6 +595,40 @@ mod tests {
         let second: [u8; 16 + 32] = viewer.read();
         assert_eq!(second[16..], [9; 32]);
         assert_eq!(viewer.leave(), []);
+    }
+
+    #[test]
+    fn looks_less_often_while_nothing_happens() {
+        let (change, changes) = channel();
+        let mut desktop = Painting {
+            changed: true,
+            frame: vec![7; 4 * 2 * 4],
+            cursor: None,
+            size: SIZE,
+            clipboard: None,
+            copied: false,
+            changes,
+            inputs: channel().0,
+        };
+        let mut picture = Picture::new(SIZE);
+        let mut look = |interval| {
+            picture.update(true, &mut desktop).unwrap();
+            picture.next_interval(interval)
+        };
+        assert_eq!(look(UPDATE_INTERVAL), UPDATE_INTERVAL, "the first picture");
+        // The same colour again: the whole screen was compared for nothing.
+        let mut interval = UPDATE_INTERVAL;
+        for _ in 0..20 {
+            change.send(Change::Colour(7)).unwrap();
+            let longer = look(interval);
+            assert!(longer > interval || longer == IDLE_INTERVAL);
+            interval = longer;
+        }
+        assert_eq!(interval, IDLE_INTERVAL);
+        change.send(Change::Colour(9)).unwrap();
+        assert_eq!(look(interval), UPDATE_INTERVAL, "something new");
+        // The screen says itself that nothing changed, which costs nothing.
+        assert_eq!(look(UPDATE_INTERVAL), UPDATE_INTERVAL);
     }
 
     #[test]

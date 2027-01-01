@@ -17,6 +17,7 @@ use std::io;
 use std::net::IpAddr;
 use std::net::TcpStream;
 use std::num::NonZeroUsize;
+use std::ops::Range;
 use std::os::windows::io::AsRawSocket;
 use std::ptr::null_mut;
 use std::time::{Duration, Instant};
@@ -439,14 +440,15 @@ impl Screen {
     }
 
     /// Takes a new picture, in its full size. While Windows hides the screen, as it
-    /// does for the lock screen, it gives the last one.
-    fn capture(&mut self) -> Result<bool, Error> {
+    /// does for the lock screen, it gives the last one. Returns the rows that can
+    /// be new.
+    fn capture(&mut self) -> Result<Range<u16>, Error> {
         if self.sign.as_ref().is_some_and(|sign| !sign.is_visible()) {
             return Err(io::Error::other("somebody closed the sign on the screen").into());
         }
         // A monitor that sleeps can be away for a while.
         let Ok(area) = shown_area(self.monitor) else {
-            return Ok(false);
+            return Ok(0..0);
         };
         if area != self.area {
             *self = Self {
@@ -467,8 +469,9 @@ impl Screen {
         }
         // The fast way starts with what changes next, so this is needed first.
         self.draw();
-        Ok(true)
+        Ok(0..self.canvas.size.height)
     }
+
     /// Takes a picture the slow way, which works everywhere.
     fn draw(&self) {
         let [left, top, width, height] = self.area;
@@ -490,13 +493,14 @@ impl Screen {
 }
 
 impl Desktop for Screen {
-    fn look(&mut self) -> Result<bool, Error> {
-        let changed = self.capture()?;
-        if changed && !self.small.is_empty() {
-            let (pixels, size) = (self.canvas.pixels(), self.canvas.size);
-            shrink(pixels, size, &mut self.small, self.small_size);
+    fn look(&mut self) -> Result<Range<u16>, Error> {
+        let rows = self.capture()?;
+        if rows.is_empty() || self.small.is_empty() {
+            return Ok(rows);
         }
-        Ok(changed)
+        let (pixels, size) = (self.canvas.pixels(), self.canvas.size);
+        let small = &mut self.small;
+        Ok(shrink(pixels, size, small, self.small_size, &rows))
     }
 
     fn size(&self) -> Size {
@@ -795,7 +799,7 @@ mod tests {
         for number in 0..=list.len() {
             let mut screen = Screen::new(NonZeroUsize::new(number), 100).unwrap();
             let size = screen.size();
-            assert!(screen.look().unwrap());
+            assert_eq!(screen.look().unwrap(), 0..screen.size().height);
             let pixels = usize::from(size.width) * usize::from(size.height);
             assert_eq!(screen.pixels().len(), pixels * 4);
         }

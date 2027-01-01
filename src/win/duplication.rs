@@ -6,9 +6,11 @@
 
 use std::ffi::c_void;
 use std::io;
+use std::ops::Range;
 use std::ptr::{NonNull, null, null_mut};
 
 use super::{Handle, Rect, check, find};
+use crate::areas::join;
 use crate::rfb::Size;
 
 const SM_CMONITORS: i32 = 80;
@@ -228,11 +230,11 @@ impl Duplication {
     }
 
     /// Copies what changed to `picture`, which shows all monitors and has this
-    /// `size`. Returns whether anything did.
-    pub(super) fn update(&mut self, picture: &mut [u8], size: Size) -> io::Result<bool> {
-        let mut changed = false;
+    /// `size`. Returns the rows from the first to the last one that did.
+    pub(super) fn update(&mut self, picture: &mut [u8], size: Size) -> io::Result<Range<u16>> {
+        let mut changed = 0..0;
         for monitor in &mut self.monitors {
-            changed |= monitor.update(picture, size)?;
+            changed = join(changed, monitor.update(picture, size)?);
         }
         Ok(changed)
     }
@@ -373,7 +375,7 @@ impl Monitor {
         })
     }
 
-    fn update(&mut self, picture: &mut [u8], size: Size) -> io::Result<bool> {
+    fn update(&mut self, picture: &mut [u8], size: Size) -> io::Result<Range<u16>> {
         type Acquire = unsafe extern "system" fn(Handle, u32, *mut FrameInfo, *mut Handle) -> i32;
         type Release = unsafe extern "system" fn(Handle) -> i32;
 
@@ -385,12 +387,12 @@ impl Monitor {
             self.duplication.function::<Acquire>(8)(pointer, 0, &raw mut info, out)
         });
         let frame = match frame {
-            Err(err) if err.raw_os_error() == Some(WAIT_TIMEOUT) => return Ok(false),
+            Err(err) if err.raw_os_error() == Some(WAIT_TIMEOUT) => return Ok(0..0),
             frame => frame?,
         };
         // Without a time, only the mouse pointer moved.
         let changed = if info.last_present == 0 {
-            Ok(false)
+            Ok(0..0)
         } else {
             self.copy(&frame, &info, picture, size)
         };
@@ -406,7 +408,7 @@ impl Monitor {
         info: &FrameInfo,
         picture: &mut [u8],
         size: Size,
-    ) -> io::Result<bool> {
+    ) -> io::Result<Range<u16>> {
         type CopyPart =
             unsafe extern "system" fn(Handle, Handle, u32, u32, u32, u32, Handle, u32, *const Box3);
         type Map = unsafe extern "system" fn(Handle, Handle, u32, u32, u32, *mut Mapped) -> i32;
@@ -436,7 +438,7 @@ impl Monitor {
         }
         parts.retain(|part| part.left < part.right && part.top < part.bottom);
         if parts.is_empty() {
-            return Ok(false);
+            return Ok(0..0);
         }
 
         let texture = frame.view(&TEXTURE)?;
@@ -494,7 +496,12 @@ impl Monitor {
         // mapped pixels after it.
         unsafe { self.context.function::<Unmap>(15)(context, staging, 0) };
         self.first = false;
-        Ok(true)
+        let row = |y: i32| u16::try_from(self.place.top + y).map_err(io::Error::other);
+        let mut rows = 0..0;
+        for part in &parts {
+            rows = join(rows, row(part.top)?..row(part.bottom)?);
+        }
+        Ok(rows)
     }
 
     /// Asks which parts of the monitor changed.

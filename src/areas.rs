@@ -1,5 +1,7 @@
 //! Finds the parts of the screen that changed.
 
+use std::ops::Range;
+
 use crate::rfb::Size;
 
 /// The width and height of the squares that are compared. ZRLE uses the same.
@@ -35,9 +37,20 @@ impl Area {
     }
 }
 
+/// The rows from the first to the last one in `a` or `b`.
+pub(crate) fn join(a: Range<u16>, b: Range<u16>) -> Range<u16> {
+    if a.is_empty() {
+        b
+    } else if b.is_empty() {
+        a
+    } else {
+        a.start.min(b.start)..a.end.max(b.end)
+    }
+}
+
 /// Finds where `new` differs from `old`: whole tiles, joined from left to right.
-/// If `old` is empty, everything does.
-pub(crate) fn changed(old: &[u8], new: &[u8], size: Size) -> Vec<Area> {
+/// Looks only at tiles in `rows`. If `old` is empty, everything differs.
+pub(crate) fn changed(old: &[u8], new: &[u8], size: Size, rows: &Range<u16>) -> Vec<Area> {
     if old.len() != new.len() {
         return vec![Area { x: 0, y: 0, size }];
     }
@@ -48,6 +61,9 @@ pub(crate) fn changed(old: &[u8], new: &[u8], size: Size) -> Vec<Area> {
     let mut differs = vec![false; usize::from(size.width.div_ceil(TILE))];
     let bands = old.chunks(band).zip(new.chunks(band));
     for ((old, new), y) in bands.zip((0..size.height).step_by(TILE.into())) {
+        if rows.end <= y || rows.start >= y.saturating_add(TILE) {
+            continue;
+        }
         differs.fill(false);
         for (old, new) in old.chunks_exact(row).zip(new.chunks_exact(row)) {
             if old == new {
@@ -97,7 +113,7 @@ mod tests {
         for (x, y) in places {
             new[(y * 200 + x) * 4] = 1;
         }
-        changed(&old, &new, SIZE)
+        changed(&old, &new, SIZE, &(0..100))
     }
 
     #[test]
@@ -108,7 +124,7 @@ mod tests {
     #[test]
     fn a_new_viewer_gets_everything() {
         let new = vec![0; 200 * 100 * 4];
-        assert_eq!(changed(&[], &new, SIZE), [area(0, 0, 200, 100)]);
+        assert_eq!(changed(&[], &new, SIZE, &(0..0)), [area(0, 0, 200, 100)]);
     }
 
     #[test]
@@ -122,6 +138,24 @@ mod tests {
                 area(192, 64, 8, 36)
             ]
         );
+    }
+
+    #[test]
+    fn looks_only_at_tiles_in_the_rows() {
+        let old = vec![0; 200 * 100 * 4];
+        let new = vec![1; 200 * 100 * 4];
+        let (top, bottom) = (area(0, 0, 200, 64), area(0, 64, 200, 36));
+        for (rows, expected) in [
+            (0..0, vec![]),
+            (63..64, vec![top]),
+            (64..65, vec![bottom]),
+            (63..65, vec![top, bottom]),
+        ] {
+            assert_eq!(changed(&old, &new, SIZE, &rows), expected);
+        }
+        assert_eq!(join(0..0, 5..7), 5..7);
+        assert_eq!(join(5..7, 0..0), 5..7);
+        assert_eq!(join(5..7, 1..2), 1..7);
     }
 
     #[test]
@@ -139,7 +173,7 @@ mod tests {
             new[(y * 200 + x) * 4] = 1;
         }
         let mut copy = old.clone();
-        for area in changed(&old, &new, SIZE) {
+        for area in changed(&old, &new, SIZE, &(0..100)) {
             area.copy(&new, &mut copy, 200);
         }
         assert!(copy == new);

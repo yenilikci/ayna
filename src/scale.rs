@@ -1,5 +1,8 @@
 //! Makes the picture smaller, for viewers that cannot do it themselves.
 
+use std::ops::Range;
+
+use crate::areas::join;
 use crate::rfb::Size;
 
 /// The size of a picture at `percent` of `size`.
@@ -16,21 +19,34 @@ pub(crate) fn scaled(size: Size, percent: u16) -> Size {
 
 /// Fills `to`, a picture of at least a tenth of the size, from `from`. Each of its
 /// pixels is the average of those it stands for, so that thin lines and small
-/// letters do not vanish.
-pub(crate) fn shrink(from: &[u8], size: Size, to: &mut [u8], small: Size) {
+/// letters do not vanish. Only `changed` rows of `from` are new. Returns the new
+/// rows of `to`.
+pub(crate) fn shrink(
+    from: &[u8],
+    size: Size,
+    to: &mut [u8],
+    small: Size,
+    changed: &Range<u16>,
+) -> Range<u16> {
+    let (top, bottom) = (usize::from(changed.start), usize::from(changed.end));
+    let mut new_rows = 0..0;
     let columns = edges(size.width, small.width);
     let rows = edges(size.height, small.height);
     let row = usize::from(size.width) * 4;
-    let mut lines = from.chunks_exact(row);
     // The sums of at most 11 lines, so they fit.
     let mut sums = vec![0_u16; row];
-    for (out, edge) in to
+    for ((out, edge), y) in to
         .chunks_exact_mut(usize::from(small.width) * 4)
         .zip(rows.windows(2))
+        .zip(0..)
     {
+        if edge[1] <= top || edge[0] >= bottom {
+            continue;
+        }
+        new_rows = join(new_rows, y..y + 1);
         let height = edge[1] - edge[0];
         sums.fill(0);
-        for line in lines.by_ref().take(height) {
+        for line in from.chunks_exact(row).skip(edge[0]).take(height) {
             for (sum, byte) in sums.iter_mut().zip(line) {
                 *sum += u16::from(*byte);
             }
@@ -50,6 +66,7 @@ pub(crate) fn shrink(from: &[u8], size: Size, to: &mut [u8], small: Size) {
             }
         }
     }
+    new_rows
 }
 
 /// Where the pixels of the smaller picture start and end in the larger one.
@@ -69,6 +86,7 @@ pub(crate) fn enlarge(at: u16, small: u16, length: u16) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random::Random;
 
     #[test]
     fn averages_every_pixel_once() {
@@ -80,7 +98,7 @@ mod tests {
         assert_eq!((small.width, small.height), (3, 2));
         let from: Vec<u8> = (0..15).flat_map(|i| [i * 10, 100, 255, 7]).collect();
         let mut to = vec![0; 3 * 2 * 4];
-        shrink(&from, size, &mut to, small);
+        assert_eq!(shrink(&from, size, &mut to, small, &(0..3)), 0..2);
         // Columns 0, 1-2 and 3-4; rows 0 and 1-2.
         let blue: Vec<u8> = to.iter().copied().step_by(4).collect();
         assert_eq!(blue, [0, 15, 35, 75, 90, 110]);
@@ -97,8 +115,34 @@ mod tests {
             let small = scaled(size, percent);
             let mut to = vec![0; usize::from(small.width) * usize::from(small.height) * 4];
             for colour in [0, 1, 128, 254, 255] {
-                shrink(&vec![colour; 109 * 57 * 4], size, &mut to, small);
+                let from = vec![colour; 109 * 57 * 4];
+                shrink(&from, size, &mut to, small, &(0..57));
                 assert!(to.chunks(4).all(|pixel| pixel[..3] == [colour; 3]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_gives_the_same_as_the_whole() {
+        let size = Size {
+            width: 7,
+            height: 50,
+        };
+        let mut random = Random::new(3);
+        for percent in [10, 33, 50, 75, 99] {
+            let small = scaled(size, percent);
+            let mut from = vec![9; 7 * 50 * 4];
+            let mut part = vec![9; usize::from(small.width) * usize::from(small.height) * 4];
+            for (start, end) in [(0, 1), (3, 4), (20, 31), (49, 50), (0, 50)] {
+                for byte in &mut from[start * 28..end * 28] {
+                    *byte = random.below(256).to_le_bytes()[0];
+                }
+                let rows = u16::try_from(start).unwrap()..u16::try_from(end).unwrap();
+                let new = shrink(&from, size, &mut part, small, &rows);
+                assert!(!new.is_empty());
+                let mut whole = part.clone();
+                shrink(&from, size, &mut whole, small, &(0..50));
+                assert_eq!(part, whole, "{percent} percent, {rows:?}");
             }
         }
     }

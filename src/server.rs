@@ -167,6 +167,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::io::{Read, Write};
     use std::net::SocketAddr;
+    use std::ops::Range;
 
     use super::*;
     use crate::rfb::{Cursor, Size};
@@ -175,8 +176,8 @@ mod tests {
     struct Grey;
 
     impl Desktop for Grey {
-        fn look(&mut self) -> Result<bool, Error> {
-            Ok(false)
+        fn look(&mut self) -> Result<Range<u16>, Error> {
+            Ok(0..0)
         }
 
         fn size(&self) -> Size {
