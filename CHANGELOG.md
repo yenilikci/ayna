@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
 ### Changed
 
 - The session ends if something closes or hides the sign on the screen.
