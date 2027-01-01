@@ -1,14 +1,19 @@
-//! The screen of Windows.
+//! The screen, the mouse and the keyboard of Windows.
 //!
 //! The functions are declared here because the `windows` crates do not build
 //! with the GNU toolchain unless binutils is installed.
-#![allow(unsafe_code, reason = "only Windows can show the screen")]
+#![allow(
+    unsafe_code,
+    reason = "only Windows can show the screen and press keys"
+)]
 
 use std::ffi::c_void;
 use std::io;
 use std::ptr::null_mut;
 
+use crate::keys::Key;
 use crate::rfb::{Error, Size};
+use crate::session::Input;
 
 type Handle = *mut c_void;
 
@@ -16,12 +21,26 @@ const PER_MONITOR_AWARE_V2: isize = -4;
 const SM_XVIRTUALSCREEN: i32 = 76;
 const SRCCOPY: u32 = 0x00cc_0020;
 
+const INPUT_MOUSE: u32 = 0;
+const INPUT_KEYBOARD: u32 = 1;
+
+const MOVE_ON_ALL_SCREENS: u32 = 0x0001 | 0x4000 | 0x8000;
+const WHEEL: u32 = 0x0800;
+const WHEEL_SIDEWAYS: u32 = 0x1000;
+const WHEEL_STEP: i32 = 120;
+
+const KEY_EXTENDED: u32 = 0x1;
+const KEY_UP: u32 = 0x2;
+const KEY_UNICODE: u32 = 0x4;
+const KEY_SCAN_CODE: u32 = 0x8;
+
 #[link(name = "user32")]
 unsafe extern "system" {
     safe fn SetProcessDpiAwarenessContext(context: isize) -> i32;
     safe fn GetSystemMetrics(index: i32) -> i32;
     safe fn GetDC(window: Handle) -> Handle;
     safe fn ReleaseDC(window: Handle, dc: Handle) -> i32;
+    fn SendInput(count: u32, inputs: *const RawInput, size: i32) -> u32;
 }
 
 #[link(name = "gdi32")]
@@ -67,6 +86,44 @@ struct BitmapHeader {
     y_per_metre: i32,
     colours: u32,
     important_colours: u32,
+}
+
+/// `INPUT`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawInput {
+    kind: u32,
+    event: RawEvent,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+union RawEvent {
+    mouse: RawMouse,
+    key: RawKey,
+}
+
+/// `MOUSEINPUT`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct RawMouse {
+    x: i32,
+    y: i32,
+    data: i32,
+    flags: u32,
+    time: u32,
+    extra: usize,
+}
+
+/// `KEYBDINPUT`.
+#[repr(C)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+struct RawKey {
+    virtual_key: u16,
+    scan: u16,
+    flags: u32,
+    time: u32,
+    extra: usize,
 }
 
 /// Makes Windows give real pixels, whatever the display scaling. Call it before
@@ -172,14 +229,123 @@ impl Drop for Screen {
     }
 }
 
+/// Does what the viewer did. Windows ignores it while a window of an
+/// administrator is in front, and does not say so.
+pub(crate) fn send(input: Input, size: Size) {
+    let inputs: Vec<RawInput> = match input {
+        Input::Pointer { x, y, before, now } => mouse(x, y, before, now, size)
+            .into_iter()
+            .map(|mouse| RawInput {
+                kind: INPUT_MOUSE,
+                event: RawEvent { mouse },
+            })
+            .collect(),
+        Input::Key { key, down } => keyboard(key, down)
+            .into_iter()
+            .map(|key| RawInput {
+                kind: INPUT_KEYBOARD,
+                event: RawEvent { key },
+            })
+            .collect(),
+    };
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_possible_wrap,
+        reason = "at most nine small structures"
+    )]
+    let (count, size) = (inputs.len() as u32, size_of::<RawInput>() as i32);
+    // SAFETY: `inputs` has `count` structures of `size` bytes, and `kind` says
+    // which part of each union is set.
+    unsafe { SendInput(count, inputs.as_ptr(), size) };
+}
+
+fn mouse(x: u16, y: u16, before: u8, now: u8, size: Size) -> Vec<RawMouse> {
+    // Windows wants 0 to 65535 across all monitors, and rounds down.
+    let scale = |at: u16, length: u16| {
+        let place = (u32::from(at) * 65536).div_ceil(length.into());
+        u16::try_from(place).unwrap_or(u16::MAX).into()
+    };
+    let mut events = vec![RawMouse {
+        x: scale(x, size.width),
+        y: scale(y, size.height),
+        flags: MOVE_ON_ALL_SCREENS,
+        ..RawMouse::default()
+    }];
+    // For each bit: the flags and data of a press, and the flags of a release.
+    let buttons = [
+        (0x0002, 0, 0x0004),
+        (0x0020, 0, 0x0040),
+        (0x0008, 0, 0x0010),
+        (WHEEL, WHEEL_STEP, 0),
+        (WHEEL, -WHEEL_STEP, 0),
+        (WHEEL_SIDEWAYS, -WHEEL_STEP, 0),
+        (WHEEL_SIDEWAYS, WHEEL_STEP, 0),
+        (0x0080, 1, 0x0100),
+    ];
+    for (bit, (press, data, release)) in buttons.into_iter().enumerate() {
+        if (before ^ now) & (1 << bit) == 0 {
+            continue;
+        }
+        let flags = if now & (1 << bit) == 0 {
+            release
+        } else {
+            press
+        };
+        if flags != 0 {
+            events.push(RawMouse {
+                data,
+                flags,
+                ..RawMouse::default()
+            });
+        }
+    }
+    events
+}
+
+fn keyboard(key: Key, down: bool) -> Vec<RawKey> {
+    let up = if down { 0 } else { KEY_UP };
+    let extend = |extended| if extended { KEY_EXTENDED } else { 0 };
+    match key {
+        Key::Scan { code, extended } => vec![RawKey {
+            scan: code.into(),
+            flags: KEY_SCAN_CODE | extend(extended) | up,
+            ..RawKey::default()
+        }],
+        Key::Virtual { code, extended } => vec![RawKey {
+            virtual_key: code.into(),
+            flags: extend(extended) | up,
+            ..RawKey::default()
+        }],
+        Key::Text(text) => text
+            .encode_utf16(&mut [0; 2])
+            .iter()
+            .flat_map(|unit| {
+                [KEY_UNICODE, KEY_UNICODE | KEY_UP].map(|flags| RawKey {
+                    scan: *unit,
+                    flags,
+                    ..RawKey::default()
+                })
+            })
+            .collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SIZE: Size = Size {
+        width: 1920,
+        height: 1080,
+    };
 
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn structures_have_the_size_windows_expects() {
         assert_eq!(size_of::<BitmapHeader>(), 40);
+        assert_eq!(size_of::<RawMouse>(), 32);
+        assert_eq!(size_of::<RawKey>(), 24);
+        assert_eq!(size_of::<RawInput>(), 40);
     }
 
     #[test]
@@ -190,5 +356,40 @@ mod tests {
         screen.grab(&mut frame).unwrap();
         let pixels = usize::from(size.width) * usize::from(size.height);
         assert_eq!(frame.len(), pixels * 4);
+    }
+
+    #[test]
+    fn every_pixel_can_be_pointed_at() {
+        for width in [1, 2, 800, 1366, 1920, 5120, u16::MAX] {
+            let size = Size { width, height: 1 };
+            for x in (0..width).step_by(7).chain([width - 1]) {
+                let place = i64::from(mouse(x, 0, 0, 0, size)[0].x);
+                assert_eq!(place * i64::from(width) / 65536, x.into(), "{x} of {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn buttons_are_pressed_and_released_once() {
+        let flags = |before, now| -> Vec<u32> {
+            let events = mouse(0, 0, before, now, SIZE);
+            events[1..].iter().map(|event| event.flags).collect()
+        };
+        assert_eq!(flags(0, 0b001), [0x0002]);
+        assert!(flags(0b001, 0b001).is_empty());
+        assert_eq!(flags(0b001, 0b100), [0x0004, 0x0008]);
+        // The wheel turns when its button goes down, not when it comes up.
+        assert_eq!(flags(0, 0b1000), [WHEEL]);
+        assert!(flags(0b1000, 0).is_empty());
+    }
+
+    #[test]
+    fn types_characters_outside_the_basic_plane() {
+        let flags = |text| -> Vec<u32> {
+            let events = keyboard(Key::Text(text), true);
+            events.iter().map(|event| event.flags).collect()
+        };
+        assert_eq!(flags('ğ'), [KEY_UNICODE, KEY_UNICODE | KEY_UP]);
+        assert_eq!(flags('🪞').len(), 4);
     }
 }
