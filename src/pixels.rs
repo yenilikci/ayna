@@ -117,6 +117,7 @@ impl PixelFormat {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random::Random;
 
     /// One orange pixel: red 255, green 128, blue 0.
     const ORANGE: [u8; 4] = [0, 128, 255, 0];
@@ -187,5 +188,26 @@ mod tests {
                 "byte {at} = {value}"
             );
         }
+    }
+
+    #[test]
+    fn survives_random_formats() {
+        let mut random = Random::new(3);
+        let mut read = 0;
+        for _ in 0..200_000 {
+            let mut bytes = [0; 16];
+            bytes.fill_with(|| random.byte());
+            bytes[0] = [8, 16, 32, bytes[0]][random.below(4)];
+            let Ok(format) = PixelFormat::from_bytes(&bytes) else {
+                continue;
+            };
+            read += 1;
+            let size = written(format).len();
+            assert_eq!(size, usize::from(bytes[0] / 8), "{format:?}");
+            let mut compact = Vec::new();
+            format.write_compact(&ORANGE, &mut compact);
+            assert!(compact.len() == size || size == 4 && compact.len() == 3);
+        }
+        assert!(read > 1000);
     }
 }

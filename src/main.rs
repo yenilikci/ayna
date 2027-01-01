@@ -9,6 +9,8 @@ mod guard;
 mod keys;
 mod password;
 mod pixels;
+#[cfg(test)]
+mod random;
 mod rfb;
 mod server;
 mod session;

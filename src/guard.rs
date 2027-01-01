@@ -164,6 +164,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::random::Random;
 
     /// A guard with a folder and a key of its own, which go when it goes.
     struct Trial {
@@ -188,9 +189,16 @@ mod tests {
 
         /// Lets one viewer try to come in, and returns its end of the line.
         fn meet(&self, minor: u8) -> (TcpStream, thread::JoinHandle<Result<(), Error>>) {
+            self.meet_for(minor, Duration::from_secs(5))
+        }
+
+        fn meet_for(
+            &self,
+            minor: u8,
+            time: Duration,
+        ) -> (TcpStream, thread::JoinHandle<Result<(), Error>>) {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let viewer = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-            let time = Duration::from_secs(5);
             viewer.set_read_timeout(Some(time)).unwrap();
             let wire = Wire::new(listener.accept().unwrap().0, time).unwrap();
             let guard = Arc::clone(&self.guard);
@@ -290,5 +298,67 @@ mod tests {
             assert_eq!(base64(data.as_bytes()), text);
         }
         assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+    }
+
+    /// A line that damages one of the bytes that the viewer sends.
+    struct BadLine {
+        stream: TcpStream,
+        sent: usize,
+        place: usize,
+        change: u8,
+    }
+
+    impl Read for BadLine {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.stream.read(buffer)
+        }
+    }
+
+    impl Write for BadLine {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            let mut data = data.to_vec();
+            if let Some(byte) = data.get_mut(self.place.wrapping_sub(self.sent)) {
+                *byte ^= self.change;
+            }
+            self.stream.write_all(&data)?;
+            self.sent += data.len();
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.stream.flush()
+        }
+    }
+
+    #[test]
+    fn survives_damaged_encryption() {
+        let trial = Trial::new();
+        let mut random = Random::new(4);
+        for _ in 0..150 {
+            let (mut viewer, door) = trial.meet_for(8, Duration::from_millis(100));
+            viewer.write_all(&[VENCRYPT, 0, 2, 0, 0, 1, 6]).unwrap();
+            viewer.read_exact(&mut [0; 2 + 2 + 2 + 4 + 1]).unwrap();
+            let (place, change) = (random.below(500), random.byte() | 1);
+            let line = BadLine {
+                stream: viewer,
+                sent: 0,
+                place,
+                change,
+            };
+            let credentials = SchannelCred::builder()
+                .acquire(Direction::Outbound)
+                .unwrap();
+            let stream = tls_stream::Builder::new()
+                .domain("ayna")
+                .verify_callback(|_| Ok(()))
+                .connect(credentials, line);
+            if let Ok(mut stream) = stream {
+                // The password is too long, which takes no time to refuse.
+                let _ = stream.write_all(&[0xff; 64]);
+                let _ = stream.flush();
+            }
+            let result = door.join().expect("the door panicked");
+            assert!(result.is_err(), "byte {place} changed by {change}");
+        }
     }
 }

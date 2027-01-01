@@ -144,6 +144,7 @@ fn length(data: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random::Random;
 
     const TURKISH: &str = "ğüşıöç ĞÜŞİÖÇ\r\n€ 漢字 🪞";
 
@@ -208,5 +209,21 @@ mod tests {
     fn speaks_to_old_viewers() {
         assert_eq!(old("é\r\nş"), [3, 0, 0, 0, 0, 0, 0, 3, 0xe9, b'\n', b'?']);
         assert_eq!(read_old(b"\xe9\n"), "é\r\n");
+    }
+
+    #[test]
+    fn survives_random_messages() {
+        let mut random = Random::new(2);
+        let good = packed(40, &[TURKISH.as_bytes(), b"\0"].concat());
+        let mut read_well = 0;
+        for _ in 0..50_000 {
+            let mut message = good.clone();
+            random.damage(&mut message);
+            if let Some(News::Text(text)) = read(&message) {
+                read_well += 1;
+                assert!(text.len() <= 2 * LONGEST);
+            }
+        }
+        assert!(read_well > 0);
     }
 }

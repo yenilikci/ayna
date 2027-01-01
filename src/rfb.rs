@@ -301,6 +301,7 @@ impl Update {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random::Random;
 
     const SIZE: Size = Size {
         width: 640,
@@ -453,25 +454,6 @@ mod tests {
     }
 
     #[test]
-    fn survives_random_bytes() {
-        let mut state = 0x2545_f491_4f6c_dd1d_u64;
-        for _ in 0..200_000 {
-            let mut data = [0; 24];
-            for byte in &mut data {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                *byte = state.to_le_bytes()[0];
-            }
-            // Most random first bytes are unknown types; try the known ones.
-            data[0] = [0, 2, 3, 4, 5, 6, 255][usize::from(data[0]) % 7];
-            if let Ok(Some((_, used))) = parse(&data) {
-                assert!(used <= data.len());
-            }
-        }
-    }
-
-    #[test]
     fn builds_an_update() {
         assert!(Update::new().finish().is_none());
         let mut update = Update::new();
@@ -515,5 +497,26 @@ mod tests {
             data[16 + 76..],
             [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x11]
         );
+    }
+
+    #[test]
+    fn survives_random_messages() {
+        let mut random = Random::new(1);
+        let mut read = 0;
+        for _ in 0..300_000 {
+            let length = 1 + random.below(40);
+            let mut data = random.bytes(length);
+            data[0] = [0, 2, 3, 4, 5, 6, 6, 255, data[0]][random.below(9)];
+            let Ok(Some((message, size))) = parse(&data) else {
+                continue;
+            };
+            read += 1;
+            assert!((1..=length).contains(&size), "{data:?}");
+            // How the bytes arrive changes nothing.
+            let part = random.below(size);
+            assert!(matches!(parse(&data[..part]), Ok(None)), "{data:?}");
+            assert_eq!(parse(&data[..size]).unwrap(), Some((message, size)));
+        }
+        assert!(read > 50_000, "only {read} messages were whole");
     }
 }

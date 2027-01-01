@@ -364,6 +364,7 @@ mod tests {
     use std::thread;
 
     use super::*;
+    use crate::random::Random;
 
     const SIZE: Size = Size {
         width: 4,
@@ -696,5 +697,104 @@ mod tests {
             now: 0,
         };
         assert_eq!(viewer.input(), moved);
+    }
+
+    /// A message that a viewer could send, with random content.
+    fn random_message(random: &mut Random) -> Vec<u8> {
+        const KNOWN: [i32; 6] = [
+            rfb::ZRLE,
+            rfb::RAW_KEYS,
+            rfb::CURSOR,
+            rfb::NEW_SIZE,
+            clipboard::EXTENDED,
+            0,
+        ];
+        match random.below(9) {
+            0 => {
+                let mut message = vec![0; 4];
+                let bits = [8, 16, 32][random.below(3)];
+                message.extend([bits, random.byte(), random.byte(), 1]);
+                message.extend(random.bytes(6));
+                message.extend([0; 3].map(|_| random.byte() % bits));
+                message.extend([0; 3]);
+                message
+            }
+            1 => {
+                let count = random.below(KNOWN.len() + 1);
+                let mut message = vec![2, 0, 0, u8::try_from(count).unwrap()];
+                for _ in 0..count {
+                    message.extend(KNOWN[random.below(KNOWN.len())].to_be_bytes());
+                }
+                message
+            }
+            2 => [&[3][..], &random.bytes(9)].concat(),
+            3 => [&[4][..], &random.bytes(7)].concat(),
+            4 => [&[5][..], &random.bytes(5)].concat(),
+            5 => [&[255, 0][..], &random.bytes(6), &[0, 0, 0, random.byte()]].concat(),
+            6 => {
+                let text = random.bytes(5);
+                [&[6, 0, 0, 0, 0, 0, 0, 5][..], &text].concat()
+            }
+            7 => {
+                // The messages of the viewer look like those of ayna.
+                let mut message = match random.below(4) {
+                    0 => clipboard::capabilities(),
+                    1 => clipboard::request(),
+                    2 => clipboard::notify(true),
+                    _ => clipboard::provide("ş").unwrap(),
+                };
+                message[0] = 6;
+                message
+            }
+            _ => FULL_UPDATE.into(),
+        }
+    }
+
+    #[test]
+    fn survives_random_viewers_and_holds_no_key() {
+        for seed in 0..200 {
+            let mut random = Random::new(seed);
+            let mut viewer = connect();
+            // Takes all that the session sends, so that it never has to wait.
+            let mut stream = viewer.stream.try_clone().unwrap();
+            let reader = thread::spawn(move || std::io::copy(&mut stream, &mut std::io::sink()));
+            let mut data = Vec::new();
+            for _ in 0..100 {
+                let mut message = random_message(&mut random);
+                if random.below(200) == 0 {
+                    random.damage(&mut message);
+                }
+                data.extend(message);
+            }
+            viewer.changes.send(Change::Copy("ğ")).unwrap();
+            while !data.is_empty() {
+                let rest = data.split_off((1 + random.below(600)).min(data.len()));
+                // The session ends at a message that it does not know.
+                if viewer.stream.write_all(&data).is_err() {
+                    break;
+                }
+                data = rest;
+            }
+            let _ = viewer.stream.shutdown(std::net::Shutdown::Write);
+            let _ = viewer.session.join().expect("the session panicked");
+            drop(viewer.stream);
+            let _ = reader.join().unwrap();
+
+            let (mut keys, mut pressed) = (HashMap::new(), 0);
+            for input in viewer.inputs.try_iter() {
+                match input {
+                    Input::Key {
+                        key: Key::Text(_), ..
+                    } => {}
+                    Input::Key { key, down } => {
+                        keys.insert(format!("{key:?}"), down);
+                    }
+                    Input::Pointer { now, .. } => pressed = now,
+                }
+            }
+            keys.retain(|_, down| *down);
+            assert!(keys.is_empty(), "seed {seed}: {keys:?} are still down");
+            assert_eq!(pressed, 0, "seed {seed}");
+        }
     }
 }
