@@ -29,11 +29,15 @@ impl Wire {
         })
     }
 
-    /// Lets the viewer stay. From now on, reading waits only for `poll`.
-    pub(crate) fn keep(&mut self, poll: Duration) -> io::Result<()> {
+    /// Lets the viewer stay. From now on, `wait` says how long reading takes.
+    pub(crate) fn keep(&mut self) -> io::Result<()> {
         self.deadline = None;
-        win::notice_silence(&self.stream)?;
-        self.stream.set_read_timeout(Some(poll))
+        win::notice_silence(&self.stream)
+    }
+
+    /// Lets the next read wait for `time` at most.
+    pub(crate) fn wait(&self, time: Duration) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(time))
     }
 }
 
@@ -68,10 +72,18 @@ pub(crate) enum Connection {
 
 impl Connection {
     /// See [`Wire::keep`].
-    pub(crate) fn keep(&mut self, poll: Duration) -> io::Result<()> {
+    pub(crate) fn keep(&mut self) -> io::Result<()> {
         match self {
-            Self::Open(wire) => wire.keep(poll),
-            Self::Encrypted(stream) => stream.get_mut().keep(poll),
+            Self::Open(wire) => wire.keep(),
+            Self::Encrypted(stream) => stream.get_mut().keep(),
+        }
+    }
+
+    /// See [`Wire::wait`].
+    pub(crate) fn wait(&self, time: Duration) -> io::Result<()> {
+        match self {
+            Self::Open(wire) => wire.wait(time),
+            Self::Encrypted(stream) => stream.get_ref().wait(time),
         }
     }
 }

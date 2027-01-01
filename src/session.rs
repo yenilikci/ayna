@@ -20,8 +20,8 @@ use crate::zrle::Zrle;
 const UPDATE_INTERVAL: Duration = Duration::from_millis(33);
 /// The same while nothing happens, if each look costs the processor a lot.
 const IDLE_INTERVAL: Duration = Duration::from_millis(500);
-/// How long to wait for a message before looking at the screen again.
-const POLL: Duration = Duration::from_millis(10);
+/// How long to wait for a message, at most, before looking at the clipboard again.
+const LONGEST_WAIT: Duration = Duration::from_millis(100);
 /// How long a viewer may take to come in. The person in front of it may have to
 /// answer questions first.
 const ENTRY: Duration = Duration::from_secs(120);
@@ -83,7 +83,7 @@ pub(crate) fn serve(
     desktop: &mut impl Desktop,
 ) -> Result<(), Error> {
     rfb::start(&mut connection, size)?;
-    connection.keep(POLL)?;
+    connection.keep()?;
 
     let mut held = Held::default();
     let result = exchange(&mut connection, size, desktop, &mut held);
@@ -109,6 +109,12 @@ fn exchange(
     let mut interval = UPDATE_INTERVAL;
 
     loop {
+        // A message ends the wait early.
+        let wait = match wanted {
+            Some(_) => next_update.saturating_duration_since(Instant::now()),
+            None => LONGEST_WAIT,
+        };
+        stream.wait(wait.clamp(Duration::from_millis(1), LONGEST_WAIT))?;
         match stream.read(&mut chunk) {
             Ok(0) => return Ok(()),
             Ok(count) => data.extend_from_slice(&chunk[..count]),
@@ -323,9 +329,10 @@ impl Picture {
     /// How long to wait after the last look, which came after `interval`.
     fn next_interval(&self, interval: Duration) -> Duration {
         if self.looked_in_vain {
-            (interval * 5 / 4).min(IDLE_INTERVAL)
+            (interval * 3 / 2).min(IDLE_INTERVAL)
         } else {
-            UPDATE_INTERVAL
+            // Not at once: a text cursor that blinks is no reason to hurry.
+            (interval / 2).max(UPDATE_INTERVAL)
         }
     }
 
@@ -637,7 +644,7 @@ mod tests {
         }
         assert_eq!(interval, IDLE_INTERVAL);
         change.send(Change::Colour(9)).unwrap();
-        assert_eq!(look(interval), UPDATE_INTERVAL, "something new");
+        assert_eq!(look(interval), IDLE_INTERVAL / 2, "something new");
         // The screen says itself that nothing changed, which costs nothing.
         assert_eq!(look(UPDATE_INTERVAL), UPDATE_INTERVAL);
     }
