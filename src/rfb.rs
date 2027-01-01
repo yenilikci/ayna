@@ -15,6 +15,9 @@ pub(crate) const ZRLE: i32 = 16;
 /// Tells the client that it can send the scan code of each key.
 pub(crate) const RAW_KEYS: i32 = -258;
 
+/// Tells the client how the mouse pointer looks.
+pub(crate) const CURSOR: i32 = -239;
+
 /// Why a session ended early.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
@@ -163,6 +166,18 @@ pub(crate) fn parse(data: &[u8]) -> Result<Option<(Message, usize)>, Error> {
     Ok(Some(message))
 }
 
+/// How the mouse pointer looks. Without a size, it is hidden.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Cursor {
+    pub(crate) size: Size,
+    /// The pixel that points, from the left and from the top.
+    pub(crate) hot_spot: (u16, u16),
+    /// Like a frame: blue, green, red and an unused byte.
+    pub(crate) pixels: Vec<u8>,
+    /// Which pixels are part of the pointer.
+    pub(crate) visible: Vec<bool>,
+}
+
 /// An update that is being built.
 #[derive(Debug)]
 pub(crate) struct Update {
@@ -191,6 +206,22 @@ impl Update {
     /// Tells the client that it can send scan codes.
     pub(crate) fn offer_raw_keys(&mut self) {
         self.part(Area::default(), RAW_KEYS);
+    }
+
+    /// Tells the client to draw the mouse pointer, and how.
+    pub(crate) fn cursor(&mut self, cursor: &Cursor, format: PixelFormat) {
+        let (x, y) = cursor.hot_spot;
+        let size = cursor.size;
+        let out = self.part(Area { x, y, size }, CURSOR);
+        format.write(&cursor.pixels, out);
+        for row in cursor.visible.chunks(usize::from(size.width).max(1)) {
+            for visible in row.chunks(8) {
+                let bits = visible.iter().zip(0..);
+                out.push(bits.fold(0, |byte, (visible, at)| {
+                    byte | u8::from(*visible) << (7 - at)
+                }));
+            }
+        }
     }
 
     /// Adds the pixels of `area` in a `frame` that is `width` pixels wide.
@@ -396,5 +427,31 @@ mod tests {
             &[1, 2, 3, 0, 4, 5, 6, 0],
         ];
         assert_eq!(update.finish().unwrap(), expected.concat());
+    }
+
+    #[test]
+    fn describes_a_cursor() {
+        let cursor = Cursor {
+            size: Size {
+                width: 9,
+                height: 2,
+            },
+            hot_spot: (3, 1),
+            pixels: vec![5; 9 * 2 * 4],
+            visible: (0..18).map(|i| matches!(i, 0 | 8 | 10)).collect(),
+        };
+        let mut update = Update::new();
+        update.cursor(&cursor, PixelFormat::NATIVE);
+        update.cursor(&Cursor::default(), PixelFormat::NATIVE);
+        let data = update.finish().unwrap();
+        assert_eq!(
+            data[4..16],
+            [0, 3, 0, 1, 0, 9, 0, 2, 0xff, 0xff, 0xff, 0x11]
+        );
+        assert_eq!(data[16 + 72..16 + 76], [0x80, 0x80, 0x40, 0]);
+        assert_eq!(
+            data[16 + 76..],
+            [0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0x11]
+        );
     }
 }

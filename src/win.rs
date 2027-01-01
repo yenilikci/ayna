@@ -12,7 +12,7 @@ use std::io;
 use std::ptr::null_mut;
 
 use crate::keys::Key;
-use crate::rfb::{Error, Size};
+use crate::rfb::{Cursor, Error, Size};
 use crate::session::{Desktop, Input};
 
 type Handle = *mut c_void;
@@ -20,6 +20,10 @@ type Handle = *mut c_void;
 const PER_MONITOR_AWARE_V2: isize = -4;
 const SM_XVIRTUALSCREEN: i32 = 76;
 const SRCCOPY: u32 = 0x00cc_0020;
+const BLACKNESS: u32 = 0x0000_0042;
+const WHITENESS: u32 = 0x00ff_0062;
+const CURSOR_SHOWING: u32 = 1;
+const DI_NORMAL: u32 = 3;
 
 const INPUT_MOUSE: u32 = 0;
 const INPUT_KEYBOARD: u32 = 1;
@@ -40,6 +44,19 @@ unsafe extern "system" {
     safe fn GetSystemMetrics(index: i32) -> i32;
     safe fn GetDC(window: Handle) -> Handle;
     safe fn ReleaseDC(window: Handle, dc: Handle) -> i32;
+    fn GetCursorInfo(info: *mut CursorInfo) -> i32;
+    fn GetIconInfo(icon: Handle, info: *mut IconInfo) -> i32;
+    safe fn DrawIconEx(
+        dc: Handle,
+        x: i32,
+        y: i32,
+        icon: Handle,
+        width: i32,
+        height: i32,
+        step: u32,
+        brush: Handle,
+        flags: u32,
+    ) -> i32;
     fn SendInput(count: u32, inputs: *const RawInput, size: i32) -> u32;
 }
 
@@ -66,6 +83,8 @@ unsafe extern "system" {
         from_y: i32,
         operation: u32,
     ) -> i32;
+    safe fn PatBlt(dc: Handle, x: i32, y: i32, width: i32, height: i32, operation: u32) -> i32;
+    fn GetObjectW(object: Handle, size: i32, data: *mut Bitmap) -> i32;
     safe fn GdiFlush() -> i32;
     safe fn DeleteDC(dc: Handle) -> i32;
     safe fn DeleteObject(object: Handle) -> i32;
@@ -86,6 +105,38 @@ struct BitmapHeader {
     y_per_metre: i32,
     colours: u32,
     important_colours: u32,
+}
+
+/// `BITMAP`.
+#[repr(C)]
+struct Bitmap {
+    kind: i32,
+    width: i32,
+    height: i32,
+    row_bytes: i32,
+    planes: u16,
+    bits: u16,
+    pixels: Handle,
+}
+
+/// `CURSORINFO`.
+#[repr(C)]
+struct CursorInfo {
+    size: u32,
+    flags: u32,
+    cursor: Handle,
+    x: i32,
+    y: i32,
+}
+
+/// `ICONINFO`.
+#[repr(C)]
+struct IconInfo {
+    is_icon: i32,
+    hot_x: u32,
+    hot_y: u32,
+    mask: Handle,
+    colour: Handle,
 }
 
 /// `INPUT`.
@@ -138,11 +189,10 @@ fn all_monitors() -> [i32; 4] {
     [0, 1, 2, 3].map(|i| GetSystemMetrics(SM_XVIRTUALSCREEN + i))
 }
 
-/// The picture on all monitors.
+/// A picture in memory that Windows can draw on.
 #[derive(Debug)]
-pub(crate) struct Screen {
+struct Canvas {
     size: Size,
-    area: [i32; 4],
     dc: Handle,
     bitmap: Handle,
     /// The pixels of `bitmap`, `length` bytes.
@@ -150,15 +200,13 @@ pub(crate) struct Screen {
     length: usize,
 }
 
-impl Screen {
-    pub(crate) fn new() -> Result<Self, Error> {
-        let area = all_monitors();
-        let [_, _, width, height] = area;
+impl Canvas {
+    fn new(width: i32, height: i32) -> io::Result<Self> {
         let (Ok(w), Ok(h)) = (u16::try_from(width), u16::try_from(height)) else {
-            return Err(io::Error::other("the screen is too large").into());
+            return Err(io::Error::other("the picture is too large"));
         };
         if w == 0 || h == 0 {
-            return Err(io::Error::other("there is no screen").into());
+            return Err(io::Error::other("there is no picture"));
         }
         let header = BitmapHeader {
             size: 40,
@@ -171,7 +219,7 @@ impl Screen {
         };
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
-            return Err(io::Error::last_os_error().into());
+            return Err(io::Error::last_os_error());
         }
         let mut pixels = null_mut();
         // SAFETY: `header` and `pixels` live through the call. 32-bit pixels
@@ -181,7 +229,7 @@ impl Screen {
         if bitmap.is_null() || pixels.is_null() {
             let err = io::Error::last_os_error();
             DeleteDC(dc);
-            return Err(err.into());
+            return Err(err);
         }
         SelectObject(dc, bitmap);
         Ok(Self {
@@ -189,7 +237,6 @@ impl Screen {
                 width: w,
                 height: h,
             },
-            area,
             dc,
             bitmap,
             pixels: pixels.cast(),
@@ -197,8 +244,42 @@ impl Screen {
         })
     }
 
+    fn pixels(&self) -> &[u8] {
+        GdiFlush();
+        // SAFETY: the bitmap has `length` bytes and lives as long as `self`.
+        // Only the drawing functions write to it, and GdiFlush waited for them.
+        unsafe { std::slice::from_raw_parts(self.pixels, self.length) }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        DeleteDC(self.dc);
+        DeleteObject(self.bitmap);
+    }
+}
+
+/// The picture on all monitors.
+#[derive(Debug)]
+pub(crate) struct Screen {
+    area: [i32; 4],
+    canvas: Canvas,
+    /// The pointer that was seen last. Null is a hidden one.
+    cursor: Option<Handle>,
+}
+
+impl Screen {
+    pub(crate) fn new() -> Result<Self, Error> {
+        let area = all_monitors();
+        Ok(Self {
+            area,
+            canvas: Canvas::new(area[2], area[3])?,
+            cursor: None,
+        })
+    }
+
     pub(crate) fn size(&self) -> Size {
-        self.size
+        self.canvas.size
     }
 }
 
@@ -211,28 +292,149 @@ impl Desktop for Screen {
         }
         let [left, top, width, height] = self.area;
         let screen = GetDC(null_mut());
-        // A failure leaves the last picture in the bitmap.
-        BitBlt(self.dc, 0, 0, width, height, screen, left, top, SRCCOPY);
-        GdiFlush();
+        // A failure leaves the last picture on the canvas.
+        BitBlt(
+            self.canvas.dc,
+            0,
+            0,
+            width,
+            height,
+            screen,
+            left,
+            top,
+            SRCCOPY,
+        );
         ReleaseDC(null_mut(), screen);
-        // SAFETY: the bitmap has `length` bytes and lives as long as `self`.
-        // Only BitBlt writes to it, and GdiFlush waited for that.
-        let pixels = unsafe { std::slice::from_raw_parts(self.pixels, self.length) };
         frame.clear();
-        frame.extend_from_slice(pixels);
+        frame.extend_from_slice(self.canvas.pixels());
         Ok(())
     }
 
+    fn cursor(&mut self) -> Option<Cursor> {
+        let mut info = CursorInfo {
+            size: size_of::<CursorInfo>().try_into().ok()?,
+            flags: 0,
+            cursor: null_mut(),
+            x: 0,
+            y: 0,
+        };
+        // SAFETY: `info` is writable and has the size it says.
+        if unsafe { GetCursorInfo(&raw mut info) } == 0 {
+            return None;
+        }
+        if info.flags != CURSOR_SHOWING {
+            info.cursor = null_mut();
+        }
+        if self.cursor.replace(info.cursor) == Some(info.cursor) {
+            return None;
+        }
+        if info.cursor.is_null() {
+            return Some(Cursor::default());
+        }
+        draw_cursor(info.cursor)
+    }
+
     fn send(&mut self, input: Input) {
-        send(input, self.size);
+        send(input, self.size());
     }
 }
 
-impl Drop for Screen {
-    fn drop(&mut self) {
-        DeleteDC(self.dc);
-        DeleteObject(self.bitmap);
+/// Draws a pointer on black and on white, which shows what is transparent.
+/// Returns `None` if its program has just removed it.
+fn draw_cursor(cursor: Handle) -> Option<Cursor> {
+    let mut info = IconInfo {
+        is_icon: 0,
+        hot_x: 0,
+        hot_y: 0,
+        mask: null_mut(),
+        colour: null_mut(),
+    };
+    // SAFETY: `info` is writable.
+    if unsafe { GetIconInfo(cursor, &raw mut info) } == 0 {
+        return None;
     }
+    let mut mask = Bitmap {
+        kind: 0,
+        width: 0,
+        height: 0,
+        row_bytes: 0,
+        planes: 0,
+        bits: 0,
+        pixels: null_mut(),
+    };
+    // SAFETY: `mask` is writable and has the size of a BITMAP.
+    unsafe {
+        GetObjectW(
+            info.mask,
+            size_of::<Bitmap>().try_into().ok()?,
+            &raw mut mask,
+        )
+    };
+    // Windows made these two for us. Without colours, the mask has two halves.
+    let halves = if info.colour.is_null() { 2 } else { 1 };
+    DeleteObject(info.mask);
+    DeleteObject(info.colour);
+
+    let (width, height) = (mask.width, mask.height / halves);
+    let canvas = Canvas::new(width, height).ok()?;
+    let [black, white] = [BLACKNESS, WHITENESS].map(|background| {
+        PatBlt(canvas.dc, 0, 0, width, height, background);
+        DrawIconEx(
+            canvas.dc,
+            0,
+            0,
+            cursor,
+            width,
+            height,
+            0,
+            null_mut(),
+            DI_NORMAL,
+        );
+        canvas.pixels().to_vec()
+    });
+    let (pixels, visible) = cut_out(&black, &white, canvas.size.width.into());
+    Some(Cursor {
+        size: canvas.size,
+        hot_spot: (info.hot_x.try_into().ok()?, info.hot_y.try_into().ok()?),
+        pixels,
+        visible,
+    })
+}
+
+/// Finds a pointer in two pictures of it, one on black and one on white. Viewers
+/// cannot invert what is below, so inverted pixels, as in the text pointer,
+/// become black with a white edge.
+fn cut_out(black: &[u8], white: &[u8], width: usize) -> (Vec<u8>, Vec<bool>) {
+    // How much of the background shows: all of it is 765, and -765 is inverted.
+    let clear: Vec<i32> = black
+        .chunks_exact(4)
+        .zip(white.chunks_exact(4))
+        .map(|(b, w)| (0..3).map(|i| i32::from(w[i]) - i32::from(b[i])).sum())
+        .collect();
+    let inverted = |at: Option<usize>| at.and_then(|at| clear.get(at)).is_some_and(|c| *c < -382);
+    let mut pixels = Vec::with_capacity(black.len());
+    let mut visible = Vec::with_capacity(clear.len());
+    for ((at, clear), colour) in clear.iter().enumerate().zip(black.chunks_exact(4)) {
+        let column = at % width;
+        let edge = inverted(at.checked_sub(width))
+            || inverted(at.checked_add(width))
+            || column > 0 && inverted(at.checked_sub(1))
+            || column + 1 < width && inverted(at.checked_add(1));
+        let (colour, shows) = if inverted(Some(at)) {
+            ([0; 3], true)
+        } else if *clear <= 382 {
+            // Take the black background out of the colour.
+            let solid = (765 - clear).clamp(1, 765);
+            let whole = |part: u8| u8::try_from(i32::from(part) * 765 / solid).unwrap_or(u8::MAX);
+            ([colour[0], colour[1], colour[2]].map(whole), true)
+        } else {
+            ([255; 3], edge)
+        };
+        pixels.extend(colour);
+        pixels.push(0);
+        visible.push(shows);
+    }
+    (pixels, visible)
 }
 
 /// Does what the viewer did. Windows ignores it while a window of an
@@ -352,6 +554,9 @@ mod tests {
         assert_eq!(size_of::<RawMouse>(), 32);
         assert_eq!(size_of::<RawKey>(), 24);
         assert_eq!(size_of::<RawInput>(), 40);
+        assert_eq!(size_of::<Bitmap>(), 32);
+        assert_eq!(size_of::<CursorInfo>(), 24);
+        assert_eq!(size_of::<IconInfo>(), 32);
     }
 
     #[test]
@@ -362,6 +567,55 @@ mod tests {
         screen.grab(&mut frame).unwrap();
         let pixels = usize::from(size.width) * usize::from(size.height);
         assert_eq!(frame.len(), pixels * 4);
+    }
+
+    #[test]
+    fn draws_the_arrow_of_windows() {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            safe fn LoadCursorW(module: Handle, name: usize) -> Handle;
+        }
+        // The arrow, and the text pointer, which inverts.
+        for name in [32512, 32513] {
+            let cursor = draw_cursor(LoadCursorW(null_mut(), name)).unwrap();
+            let pixels = usize::from(cursor.size.width) * usize::from(cursor.size.height);
+            assert_eq!(cursor.pixels.len(), pixels * 4);
+            let visible = cursor.visible.iter().filter(|visible| **visible).count();
+            assert!(visible > 10 && visible < pixels, "{visible} of {pixels}");
+            assert!(cursor.hot_spot.0 < cursor.size.width);
+        }
+    }
+
+    #[test]
+    fn cuts_out_every_kind_of_pixel() {
+        // Transparent, solid, half transparent, transparent, inverted, transparent.
+        let black = [
+            [0; 4],
+            [9, 8, 7, 0],
+            [100, 0, 0, 0],
+            [0; 4],
+            [255; 4],
+            [0; 4],
+        ]
+        .concat();
+        let white = [
+            [255; 4],
+            [9, 8, 7, 0],
+            [227, 127, 127, 0],
+            [255; 4],
+            [0; 4],
+            [255; 4],
+        ]
+        .concat();
+        let (pixels, visible) = cut_out(&black, &white, 6);
+        assert_eq!(visible, [false, true, true, true, true, true]);
+        assert_eq!(pixels[4..8], [9, 8, 7, 0]);
+        assert_eq!(pixels[8..12], [199, 0, 0, 0]);
+        // A white edge on both sides of the black pixel.
+        assert_eq!(
+            pixels[12..],
+            [255, 255, 255, 0, 0, 0, 0, 0, 255, 255, 255, 0]
+        );
     }
 
     #[test]

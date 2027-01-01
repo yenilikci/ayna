@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use crate::areas;
 use crate::keys::{self, Key};
 use crate::pixels::PixelFormat;
-use crate::rfb::{self, Error, Message, Size, Update};
+use crate::rfb::{self, Cursor, Error, Message, Size, Update};
 use crate::zrle::Zrle;
 
 /// The shortest time between two updates.
@@ -39,6 +39,8 @@ pub(crate) enum Input {
 pub(crate) trait Desktop {
     /// Fills `frame` with the pixels on the screen now.
     fn grab(&mut self, frame: &mut Vec<u8>) -> Result<(), Error>;
+    /// How the mouse pointer looks, if that changed since the last call.
+    fn cursor(&mut self) -> Option<Cursor>;
     /// Does what the viewer did.
     fn send(&mut self, input: Input);
 }
@@ -72,15 +74,10 @@ fn exchange(
     let mut data = Vec::new();
     // Bytes of a clipboard that are still to come, and are not used.
     let mut skip = 0_usize;
-    let mut format = PixelFormat::NATIVE;
-    let mut offer_raw_keys = false;
-    let mut use_zrle = false;
-    let mut zrle = Zrle::new();
+    let mut picture = Picture::new(size);
     // The update the viewer waits for, and whether it wants only changes.
     let mut wanted: Option<bool> = None;
     let mut next_update = Instant::now();
-    let mut frame = Vec::new();
-    let mut shown = Vec::new();
 
     loop {
         match stream.read(&mut chunk) {
@@ -103,14 +100,8 @@ fn exchange(
             };
             used += length;
             match message {
-                Message::PixelFormat(new) => {
-                    format = new;
-                    shown.clear();
-                }
-                Message::Encodings(list) => {
-                    offer_raw_keys = list.contains(&rfb::RAW_KEYS);
-                    use_zrle = list.contains(&rfb::ZRLE);
-                }
+                Message::PixelFormat(format) => picture.set_format(format),
+                Message::Encodings(list) => picture.set_encodings(list),
                 Message::UpdateRequest { incremental } => {
                     wanted = Some(incremental && wanted.unwrap_or(true));
                 }
@@ -137,28 +128,94 @@ fn exchange(
             continue;
         }
         next_update = Instant::now() + UPDATE_INTERVAL;
-        desktop.grab(&mut frame)?;
+        if let Some(update) = picture.update(incremental, desktop)? {
+            stream.write_all(&update)?;
+            wanted = None;
+        }
+    }
+}
+
+/// What the viewer knows about the screen, and how it wants to hear more.
+#[derive(Debug)]
+struct Picture {
+    size: Size,
+    /// The pixels the viewer has. Empty if it needs all of them.
+    shown: Vec<u8>,
+    frame: Vec<u8>,
+    format: PixelFormat,
+    /// What the viewer understands.
+    encodings: Vec<i32>,
+    zrle: Zrle,
+    /// Set until the viewer knows that it can send scan codes.
+    offer_raw_keys: bool,
+    cursor: Cursor,
+    /// Set until the viewer has seen `cursor`, if it draws the pointer itself.
+    send_cursor: bool,
+}
+
+impl Picture {
+    fn new(size: Size) -> Self {
+        Self {
+            size,
+            shown: Vec::new(),
+            frame: Vec::new(),
+            format: PixelFormat::NATIVE,
+            encodings: Vec::new(),
+            zrle: Zrle::new(),
+            offer_raw_keys: false,
+            cursor: Cursor::default(),
+            send_cursor: false,
+        }
+    }
+
+    fn knows(&self, encoding: i32) -> bool {
+        self.encodings.contains(&encoding)
+    }
+
+    fn set_format(&mut self, format: PixelFormat) {
+        self.format = format;
+        self.shown.clear();
+        self.send_cursor = self.knows(rfb::CURSOR);
+    }
+
+    fn set_encodings(&mut self, encodings: Vec<i32>) {
+        self.encodings = encodings;
+        self.offer_raw_keys = self.knows(rfb::RAW_KEYS);
+        self.send_cursor = self.knows(rfb::CURSOR);
+    }
+
+    /// Builds the next update, or nothing if the viewer has it all. It is for
+    /// sending: the next one leaves out what is in this one.
+    fn update(
+        &mut self,
+        incremental: bool,
+        desktop: &mut impl Desktop,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        desktop.grab(&mut self.frame)?;
         if !incremental {
-            shown.clear();
+            self.shown.clear();
         }
         let mut update = Update::new();
-        if offer_raw_keys {
+        if std::mem::take(&mut self.offer_raw_keys) {
             update.offer_raw_keys();
         }
-        for area in areas::changed(&shown, &frame, size) {
-            if use_zrle {
-                update.zrle(area, &frame, size.width, format, &mut zrle)?;
+        if let Some(cursor) = desktop.cursor() {
+            self.cursor = cursor;
+            self.send_cursor = self.knows(rfb::CURSOR);
+        }
+        if std::mem::take(&mut self.send_cursor) {
+            update.cursor(&self.cursor, self.format);
+        }
+        let width = self.size.width;
+        for area in areas::changed(&self.shown, &self.frame, self.size) {
+            if self.knows(rfb::ZRLE) {
+                update.zrle(area, &self.frame, width, self.format, &mut self.zrle)?;
             } else {
-                update.raw(area, &frame, size.width, format);
+                update.raw(area, &self.frame, width, self.format);
             }
         }
-        let Some(update) = update.finish() else {
-            continue;
-        };
-        stream.write_all(&update)?;
-        std::mem::swap(&mut frame, &mut shown);
-        offer_raw_keys = false;
-        wanted = None;
+        std::mem::swap(&mut self.frame, &mut self.shown);
+        Ok(update.finish())
     }
 }
 
@@ -228,27 +285,43 @@ mod tests {
     const CHANGES: [u8; 10] = [3, 1, 0, 0, 0, 0, 0, 4, 0, 2];
     const TICK: Duration = Duration::from_secs(5);
 
-    /// A viewer connected over TCP to a screen that shows the last byte sent to
-    /// `paint` in every place.
+    /// What can happen on the screen of the tests.
+    enum Change {
+        /// Every byte of every pixel gets this value.
+        Colour(u8),
+        Cursor(Cursor),
+    }
+
+    /// A viewer connected over TCP to a screen that changes as `changes` says.
     struct Viewer {
         stream: TcpStream,
         inputs: Receiver<Input>,
-        paint: Sender<u8>,
+        changes: Sender<Change>,
         session: thread::JoinHandle<Result<(), Error>>,
     }
 
     struct Painting {
         colour: u8,
-        painted: Receiver<u8>,
+        cursor: Option<Cursor>,
+        changes: Receiver<Change>,
         inputs: Sender<Input>,
     }
 
     impl Desktop for Painting {
         fn grab(&mut self, frame: &mut Vec<u8>) -> Result<(), Error> {
-            self.colour = self.painted.try_iter().last().unwrap_or(self.colour);
+            for change in self.changes.try_iter() {
+                match change {
+                    Change::Colour(colour) => self.colour = colour,
+                    Change::Cursor(cursor) => self.cursor = Some(cursor),
+                }
+            }
             frame.clear();
             frame.resize(4 * 2 * 4, self.colour);
             Ok(())
+        }
+
+        fn cursor(&mut self) -> Option<Cursor> {
+            self.cursor.take()
         }
 
         fn send(&mut self, input: Input) {
@@ -262,10 +335,11 @@ mod tests {
         stream.set_read_timeout(Some(TICK)).unwrap();
         let server = listener.accept().unwrap().0;
         let (input_sender, inputs) = channel();
-        let (paint, painted) = channel();
+        let (change_sender, changes) = channel();
         let mut desktop = Painting {
             colour: 7,
-            painted,
+            cursor: None,
+            changes,
             inputs: input_sender,
         };
         let session = thread::spawn(move || serve(server, SIZE, &mut desktop));
@@ -274,7 +348,7 @@ mod tests {
         Viewer {
             stream,
             inputs,
-            paint,
+            changes: change_sender,
             session,
         }
     }
@@ -316,7 +390,7 @@ mod tests {
         assert!(viewer.stream.read(&mut [0]).is_err(), "nothing changed");
 
         viewer.stream.set_read_timeout(Some(TICK)).unwrap();
-        viewer.paint.send(9).unwrap();
+        viewer.changes.send(Change::Colour(9)).unwrap();
         let second: [u8; 16 + 32] = viewer.read();
         assert_eq!(second[16..], [9; 32]);
         assert_eq!(viewer.leave(), []);
@@ -332,6 +406,31 @@ mod tests {
         viewer.send(&FULL_UPDATE);
         let second: [u8; 4 + 12 + 32] = viewer.read();
         assert_eq!(second[3], 1);
+    }
+
+    #[test]
+    fn sends_a_new_cursor_even_if_the_screen_is_the_same() {
+        let mut viewer = connect();
+        viewer.send(&[2, 0, 0, 1, 0xff, 0xff, 0xff, 0x11]);
+        viewer.send(&FULL_UPDATE);
+        // No pointer yet, and the screen.
+        let first: [u8; 4 + 12 + 12 + 32] = viewer.read();
+        assert_eq!(first[3], 2);
+        let size = Size {
+            width: 1,
+            height: 1,
+        };
+        let cursor = Cursor {
+            size,
+            hot_spot: (0, 0),
+            pixels: vec![1, 2, 3, 0],
+            visible: vec![true],
+        };
+        viewer.changes.send(Change::Cursor(cursor)).unwrap();
+        viewer.send(&CHANGES);
+        let second: [u8; 4 + 12 + 5] = viewer.read();
+        assert_eq!(second[3], 1);
+        assert_eq!(second[16..], [1, 2, 3, 0, 0x80]);
     }
 
     #[test]
