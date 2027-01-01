@@ -17,7 +17,13 @@ ayna                # listens on 127.0.0.1:5900
 ayna --port 5901
 ```
 
-Then connect a VNC viewer on the same computer, such as [TigerVNC](https://tigervnc.org), to `127.0.0.1:5900`. Press Ctrl+C to stop.
+Press Ctrl+C to stop. To try it on the same computer, connect a VNC viewer such as [TigerVNC](https://tigervnc.org) in view-only mode:
+
+```sh
+vncviewer -ViewOnly 127.0.0.1::5900
+```
+
+Without `-ViewOnly`, each key you type in the viewer comes back to the viewer, again and again.
 
 To connect from another computer, use an SSH tunnel. This needs an SSH server on the computer that runs ayna:
 
