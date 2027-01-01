@@ -71,9 +71,9 @@ You can type any letter, but the clipboard of Guacamole carries only Western Eur
 - **On `127.0.0.1` there is no password.** No other computer can connect there, but every program and user on this computer can, and so can programs in Docker containers on it. Do not run it on a computer you share.
 - One viewer at a time. A new one takes the place of the last one. One that is gone without a word, as when its network is lost, is let go after about 20 seconds.
 - Somebody on your network without the password cannot come in, but can keep new viewers out by holding all 32 places at the door. A viewer that is in stays in.
-- It sends only the parts of the screen that changed, compressed with ZRLE if the viewer knows it.
-- It takes pictures with Desktop Duplication, where Windows says what changed. On a 5120x1440 desktop that takes about 1.5 ms after a small change, and ayna used 5 to 11% of a CPU core with a viewer connected.
-- Where Desktop Duplication does not work, such as with a turned monitor, it copies the whole screen each time. That took 45 to 65 ms on the same desktop, and a third of a CPU core.
+- It sends only the parts of the screen that changed, compressed with ZRLE if the viewer knows it. What is scrolled up or down is not sent again: the viewer copies it. A 2560x1440 page of text takes about 80 KB, and 11 KB for each step while it scrolls.
+- It takes pictures with Desktop Duplication, where Windows says what changed. On a 5120x1440 desktop that takes about 1.5 ms after a small change, and ayna 0.5 used 5 to 11% of a CPU core with a viewer connected. Later versions do less.
+- Where Desktop Duplication does not work, such as with a turned monitor, it copies the whole screen each time, which took 45 to 65 ms on the same desktop. While nothing changes, it does so only about twice a second, so what then changes by itself can show up half a second late. Your mouse and keyboard bring back the full speed at once.
 - Windows does not let a normal program show the lock screen or the administrator prompt (UAC), and ignores the viewer's mouse and keyboard while a window of an administrator is in front.
 - TigerVNC does not make a large picture fit its window. `--scale` does that on this side, from 10 to 100 percent, and there is less to send. Small letters get harder to read.
 - If the screen size changes, the viewer follows. One that cannot is disconnected and has to connect again.
