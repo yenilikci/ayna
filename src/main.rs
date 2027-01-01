@@ -1,51 +1,65 @@
 //! A small VNC server for Windows that only this computer can reach
 
+#[cfg(not(windows))]
+compile_error!("ayna runs only on Windows");
+
 mod keys;
 mod pixels;
 mod rfb;
 mod session;
 mod win;
 
+use std::convert::Infallible;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::process::ExitCode;
 
 use clap::Parser;
+
+use crate::rfb::Error;
+use crate::win::Screen;
 
 /// A small VNC server for Windows that only this computer can reach
 #[derive(Parser)]
 #[command(version, about)]
 struct Cli {
-    /// Who to greet.
-    #[arg(default_value = "world")]
-    name: String,
-}
-
-/// Errors this program reports to the user.
-#[derive(Debug, thiserror::Error)]
-enum Error {
-    #[error("name must not be empty")]
-    EmptyName,
+    /// The port to listen on.
+    #[arg(long, default_value_t = 5900)]
+    port: u16,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match greeting(&cli.name) {
-        Ok(text) => {
-            println!("{text}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("error: {err}");
-            ExitCode::FAILURE
+    let Err(err) = run(cli.port);
+    eprintln!("error: {err}");
+    ExitCode::FAILURE
+}
+
+fn run(port: u16) -> Result<Infallible, Error> {
+    win::use_real_pixels();
+    // There is no password and no encryption, so never listen on a network.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
+    println!(
+        "Listening on {}. Press Ctrl+C to stop.",
+        listener.local_addr()?
+    );
+    println!("There is no password: any program or user on this computer can connect.");
+    // One viewer at a time: the next one waits until this one leaves.
+    loop {
+        let (stream, viewer) = listener.accept()?;
+        println!("{viewer} connected");
+        // An error ends this session, not the server.
+        match show_screen(stream) {
+            Ok(()) => println!("{viewer} left"),
+            Err(err) => println!("{viewer} was disconnected: {err}"),
         }
     }
 }
 
-fn greeting(name: &str) -> Result<String, Error> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(Error::EmptyName);
-    }
-    Ok(format!("Hello, {name}!"))
+fn show_screen(stream: TcpStream) -> Result<(), Error> {
+    let screen = Screen::new()?;
+    let size = screen.size();
+    let grab = |frame: &mut Vec<u8>| screen.grab(frame);
+    session::serve(stream, size, grab, |input| win::send(input, size))
 }
 
 #[cfg(test)]
@@ -56,15 +70,5 @@ mod tests {
     fn cli_definition_is_valid() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
-    }
-
-    #[test]
-    fn greets_by_name() {
-        assert_eq!(greeting("Rust").unwrap(), "Hello, Rust!");
-    }
-
-    #[test]
-    fn rejects_an_empty_name() {
-        assert!(matches!(greeting("  "), Err(Error::EmptyName)));
     }
 }
