@@ -5,6 +5,8 @@ compile_error!("ayna runs only on Windows");
 
 mod areas;
 mod keys;
+#[cfg_attr(not(test), expect(dead_code, reason = "the next change uses it"))]
+mod password;
 mod pixels;
 mod rfb;
 mod server;
