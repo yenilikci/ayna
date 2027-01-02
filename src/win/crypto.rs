@@ -21,6 +21,9 @@ const OVERWRITE_KEY: u32 = 0x80;
 /// Compare the key with the certificate, ask the user nothing, and use the
 /// key storage above.
 const COMPARE_SILENT_NCRYPT: u32 = 0x4 | 0x40 | 0x4_0000;
+/// `NTE_BAD_KEYSET`, `NTE_NO_KEY` and `NTE_BAD_PUBLIC_KEY`: there is no such
+/// key, or it belongs to another certificate.
+const KEY_GONE: [i32; 3] = [-0x7ff6_ffea, -0x7ff6_fff3, -0x7ff6_ffeb];
 const SYSTEM_RANDOM: u32 = 2;
 /// A number that stands for SHA-256.
 const SHA256: usize = 0x41;
@@ -210,14 +213,22 @@ pub(crate) fn slow_hash(data: &[u8; 32], salt: &[u8], rounds: u64) -> io::Result
 }
 
 /// Loads the certificate in `file`. Makes a new one, with a new key called
-/// `key`, if there is none or if its key is gone.
+/// `key`, if there is none or if its key is gone. Any other problem is an error:
+/// a new certificate has another pin, which people would have to check again.
 pub(crate) fn certificate(file: &Path, key: &str) -> io::Result<CertContext> {
     match fs::read(file) {
-        Ok(data) => {
-            if let Ok(certificate) = with_key(&data, key) {
-                return Ok(certificate);
+        Ok(data) => match with_key(&data, key) {
+            Err(err)
+                if err
+                    .raw_os_error()
+                    .is_some_and(|code| KEY_GONE.contains(&code)) => {}
+            Err(err) => {
+                let file = file.display();
+                let message = format!("{err}. If this stays so, delete {file} to get a new one");
+                return Err(io::Error::new(err.kind(), message));
             }
-        }
+            found => return found,
+        },
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(err),
     }
@@ -448,10 +459,16 @@ mod tests {
         delete_key(&first);
         let new = certificate(&file, &key).unwrap();
         assert_ne!(first.to_der(), new.to_der());
+        // Another problem does not cost the key.
+        fs::write(&file, "damaged").unwrap();
+        assert!(certificate(&file, &key).is_err());
+        assert!(with_key(new.to_der(), &key).is_ok());
         // The file of another key.
         fs::write(&file, first.to_der()).unwrap();
         assert!(with_key(first.to_der(), &key).is_err());
-        delete_key(&new);
+        let newest = certificate(&file, &key).unwrap();
+        assert_ne!(first.to_der(), newest.to_der());
+        delete_key(&newest);
         fs::remove_file(&file).unwrap();
     }
 }
