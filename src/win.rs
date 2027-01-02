@@ -15,7 +15,7 @@ mod sign;
 use std::ffi::{CStr, c_void};
 use std::io;
 use std::net::IpAddr;
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::os::windows::io::AsRawSocket;
@@ -208,6 +208,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
     fn GetProcAddress(library: Handle, name: *const i8) -> Handle;
+    fn CancelIoEx(file: usize, overlapped: Handle) -> i32;
     safe fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
 }
 
@@ -267,8 +268,19 @@ pub(crate) fn use_real_pixels() {
     SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2);
 }
 
-/// Runs `task` when somebody ends the program with Ctrl+C, closes its window,
-/// signs out or shuts down. The program ends after it.
+/// Ends a connection, even while another thread waits to send something to a
+/// viewer that is gone: that alone takes seconds.
+pub(crate) fn hang_up(stream: &TcpStream) {
+    // Both fail if there is nothing to end.
+    let _ = stream.shutdown(Shutdown::Both);
+    if let Ok(socket) = usize::try_from(stream.as_raw_socket()) {
+        // SAFETY: the socket is open, as `stream` has it. Null means all that waits.
+        unsafe { CancelIoEx(socket, null_mut()) };
+    }
+}
+
+/// Runs `task` when somebody ends the program with Ctrl+C or closes its
+/// window. The program ends after it.
 pub(crate) fn before_exit(task: impl Fn() + Send + Sync + 'static) -> io::Result<()> {
     static TASK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
     extern "system" fn run(_: u32) -> i32 {

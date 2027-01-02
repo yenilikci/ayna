@@ -7,6 +7,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Fixed
 
 - Ending ayna with Ctrl+C, or by closing its window, releases the keys and mouse buttons that the viewer holds. Before, they could stay pressed.
+- A viewer that connects again after its network was lost gets the screen at once. Before, it could wait for 10 seconds.
 - ayna makes a new certificate only if the key of the old one is gone. Before, any problem with it, even a short one, gave ayna another pin without a word. Now it says what is wrong and does not start.
 
 ## [0.7.0] - 2027-01-02

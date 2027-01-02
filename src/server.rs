@@ -11,6 +11,7 @@ use std::time::Duration;
 use crate::guard::Guard;
 use crate::rfb::Error;
 use crate::session::{self, Desktop};
+use crate::win;
 
 /// How many viewers may be at the door at once, from one address and from all.
 /// More would only be somebody who wants to keep others out.
@@ -83,8 +84,7 @@ impl Server {
         // Nobody else comes in while this is locked.
         let newest = lock(&self.newest);
         if let Some(socket) = newest.as_ref() {
-            // This fails if it is gone already.
-            let _ = socket.shutdown(Shutdown::Both);
+            win::hang_up(socket);
         }
         // Not forever: a session that hangs must not keep the program open.
         for _ in 0..200 {
@@ -112,8 +112,7 @@ impl Server {
         // The last one may be a dead socket of the same person, so it has to go.
         let last = lock(&self.newest).replace(Arc::clone(&socket));
         if let Some(last) = last {
-            // This fails if it is gone already.
-            let _ = last.shutdown(Shutdown::Both);
+            win::hang_up(&last);
         }
         let screen = lock(&self.screen);
         let result = open(address)
@@ -191,25 +190,28 @@ mod tests {
     use crate::rfb::{Cursor, Size};
     use crate::session::Input;
 
-    /// How many keys the viewers of all tests released.
-    static RELEASED: AtomicUsize = AtomicUsize::new(0);
-
-    struct Grey;
+    /// A square screen.
+    struct Grey {
+        side: u16,
+        pixels: Vec<u8>,
+        /// How many keys the viewers released.
+        released: &'static AtomicUsize,
+    }
 
     impl Desktop for Grey {
         fn look(&mut self) -> Result<Range<u16>, Error> {
-            Ok(0..0)
+            Ok(0..self.side)
         }
 
         fn size(&self) -> Size {
             Size {
-                width: 1,
-                height: 1,
+                width: self.side,
+                height: self.side,
             }
         }
 
         fn pixels(&self) -> &[u8] {
-            &[7; 4]
+            &self.pixels
         }
 
         fn cursor(&mut self) -> Option<Cursor> {
@@ -218,7 +220,7 @@ mod tests {
 
         fn send(&mut self, input: Input) {
             if let Input::Key { down: false, .. } = input {
-                RELEASED.fetch_add(1, Ordering::Relaxed);
+                self.released.fetch_add(1, Ordering::Relaxed);
             }
         }
 
@@ -236,14 +238,23 @@ mod tests {
     }
 
     fn start() -> SocketAddr {
-        start_with(Arc::default())
+        start_with(Arc::default(), 1).0
     }
 
-    fn start_with(server: Arc<Server>) -> SocketAddr {
+    /// Returns also how many keys the viewers released so far.
+    fn start_with(server: Arc<Server>, side: u16) -> (SocketAddr, &'static AtomicUsize) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        thread::spawn(move || server.run(&listener, |_| Ok(Grey)));
-        address
+        let released: &AtomicUsize = Box::leak(Box::default());
+        let open = move |_| {
+            Ok(Grey {
+                side,
+                pixels: vec![7; usize::from(side).pow(2) * 4],
+                released,
+            })
+        };
+        thread::spawn(move || server.run(&listener, open));
+        (address, released)
     }
 
     fn knock(address: SocketAddr) -> TcpStream {
@@ -285,15 +296,31 @@ mod tests {
     fn stopping_releases_the_keys_of_the_viewer() {
         let server = Arc::new(Server::default());
         server.stop();
-        let mut viewer = enter(start_with(Arc::clone(&server)));
+        let (address, released) = start_with(Arc::clone(&server), 1);
+        let mut viewer = enter(address);
         // Presses Ctrl, and asks for the screen to know that it arrived.
         viewer.write_all(&[4, 1, 0, 0, 0, 0, 0xff, 0xe3]).unwrap();
         viewer.write_all(&[3, 0, 0, 0, 0, 0, 0, 1, 0, 1]).unwrap();
         viewer.read_exact(&mut [0; 4 + 12 + 4]).unwrap();
-        assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
+        assert_eq!(released.load(Ordering::Relaxed), 0);
         server.stop();
-        assert_eq!(RELEASED.load(Ordering::Relaxed), 1);
+        assert_eq!(released.load(Ordering::Relaxed), 1);
         assert!(is_closed(&mut viewer));
+    }
+
+    #[test]
+    fn stopping_releases_the_keys_of_a_viewer_that_does_not_read() {
+        let server = Arc::new(Server::default());
+        let (address, released) = start_with(Arc::clone(&server), 4000);
+        let mut viewer = enter(address);
+        viewer.write_all(&[4, 1, 0, 0, 0, 0, 0xff, 0xe3]).unwrap();
+        // The first answer fits into the sockets, and the second does not.
+        for _ in 0..2 {
+            viewer.write_all(&[3, 0, 0, 0, 0, 0, 0, 1, 0, 1]).unwrap();
+            thread::sleep(Duration::from_secs(1));
+        }
+        server.stop();
+        assert_eq!(released.load(Ordering::Relaxed), 1);
     }
 
     #[test]
