@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Fixed
+
+- Ending ayna with Ctrl+C, or by closing its window, releases the keys and mouse buttons that the viewer holds. Before, they could stay pressed.
+
 ## [0.7.0] - 2027-01-02
 
 ### Security

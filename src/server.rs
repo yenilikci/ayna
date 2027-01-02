@@ -4,7 +4,7 @@ use std::fmt::Display;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Shutdown, TcpListener, TcpStream};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError};
 use std::thread;
 use std::time::Duration;
 
@@ -40,11 +40,10 @@ impl Server {
     /// Takes connections forever. `open` makes the screen for the viewer at
     /// an address.
     pub(crate) fn run<D: Desktop>(
-        self,
+        self: Arc<Self>,
         listener: &TcpListener,
         open: impl Fn(IpAddr) -> Result<D, Error> + Copy + Send + 'static,
     ) -> ! {
-        let server = Arc::new(self);
         loop {
             // A viewer that is gone already is an error here.
             let (stream, viewer) = match listener.accept() {
@@ -57,11 +56,11 @@ impl Server {
                     continue;
                 }
             };
-            let Some(place) = Place::take(&server, viewer.ip()) else {
+            let Some(place) = Place::take(&self, viewer.ip()) else {
                 say(format!("{viewer} was refused: too many are waiting"));
                 continue;
             };
-            let this = Arc::clone(&server);
+            let this = Arc::clone(&self);
             let thread = thread::Builder::new().spawn(move || {
                 // An error ends this session, not the server.
                 match this.receive(stream, place, &viewer, open) {
@@ -75,6 +74,24 @@ impl Server {
             if let Err(err) = thread {
                 say(format!("error: {err}"));
             }
+        }
+    }
+
+    /// Ends the session of the viewer that is in, so that no key stays pressed.
+    /// Call it right before the program ends.
+    pub(crate) fn stop(&self) {
+        // Nobody else comes in while this is locked.
+        let newest = lock(&self.newest);
+        if let Some(socket) = newest.as_ref() {
+            // This fails if it is gone already.
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        // Not forever: a session that hangs must not keep the program open.
+        for _ in 0..200 {
+            if !matches!(self.screen.try_lock(), Err(TryLockError::WouldBlock)) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
 
@@ -168,10 +185,14 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::SocketAddr;
     use std::ops::Range;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
     use crate::rfb::{Cursor, Size};
     use crate::session::Input;
+
+    /// How many keys the viewers of all tests released.
+    static RELEASED: AtomicUsize = AtomicUsize::new(0);
 
     struct Grey;
 
@@ -195,7 +216,11 @@ mod tests {
             None
         }
 
-        fn send(&mut self, _: Input) {}
+        fn send(&mut self, input: Input) {
+            if let Input::Key { down: false, .. } = input {
+                RELEASED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
 
         fn show(&mut self, _: usize) {}
 
@@ -211,9 +236,13 @@ mod tests {
     }
 
     fn start() -> SocketAddr {
+        start_with(Arc::default())
+    }
+
+    fn start_with(server: Arc<Server>) -> SocketAddr {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        thread::spawn(move || Server::default().run(&listener, |_| Ok(Grey)));
+        thread::spawn(move || server.run(&listener, |_| Ok(Grey)));
         address
     }
 
@@ -250,6 +279,21 @@ mod tests {
         assert!(is_closed(&mut first));
         second.write_all(&[3, 0, 0, 0, 0, 0, 0, 1, 0, 1]).unwrap();
         second.read_exact(&mut [0; 4 + 12 + 4]).unwrap();
+    }
+
+    #[test]
+    fn stopping_releases_the_keys_of_the_viewer() {
+        let server = Arc::new(Server::default());
+        server.stop();
+        let mut viewer = enter(start_with(Arc::clone(&server)));
+        // Presses Ctrl, and asks for the screen to know that it arrived.
+        viewer.write_all(&[4, 1, 0, 0, 0, 0, 0xff, 0xe3]).unwrap();
+        viewer.write_all(&[3, 0, 0, 0, 0, 0, 0, 1, 0, 1]).unwrap();
+        viewer.read_exact(&mut [0; 4 + 12 + 4]).unwrap();
+        assert_eq!(RELEASED.load(Ordering::Relaxed), 0);
+        server.stop();
+        assert_eq!(RELEASED.load(Ordering::Relaxed), 1);
+        assert!(is_closed(&mut viewer));
     }
 
     #[test]

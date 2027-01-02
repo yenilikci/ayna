@@ -20,6 +20,7 @@ use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::os::windows::io::AsRawSocket;
 use std::ptr::null_mut;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::keys::Key;
@@ -207,6 +208,7 @@ unsafe extern "system" {
 unsafe extern "system" {
     fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
     fn GetProcAddress(library: Handle, name: *const i8) -> Handle;
+    safe fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
 }
 
 /// Turns an `HRESULT` into an error.
@@ -263,6 +265,24 @@ pub(crate) fn notice_silence(stream: &TcpStream) -> io::Result<()> {
 /// anything else here.
 pub(crate) fn use_real_pixels() {
     SetProcessDpiAwarenessContext(PER_MONITOR_AWARE_V2);
+}
+
+/// Runs `task` when somebody ends the program with Ctrl+C, closes its window,
+/// signs out or shuts down. The program ends after it.
+pub(crate) fn before_exit(task: impl Fn() + Send + Sync + 'static) -> io::Result<()> {
+    static TASK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+    extern "system" fn run(_: u32) -> i32 {
+        if let Some(task) = TASK.get() {
+            task();
+        }
+        // Not handled, so Windows ends the program.
+        0
+    }
+    let _ = TASK.set(Box::new(task));
+    if SetConsoleCtrlHandler(run, 1) == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// The rectangle around all monitors: left, top, width and height. Left and top

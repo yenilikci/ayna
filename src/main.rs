@@ -25,6 +25,7 @@ use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::Parser;
 
@@ -78,7 +79,10 @@ fn run(cli: &Cli) -> Result<Infallible, Error> {
     } else {
         Some(hire_guard(cli.new_password)?)
     };
-    Server::new(guard).run(&listener, move |viewer| {
+    let server = Arc::new(Server::new(guard));
+    let stopped = Arc::clone(&server);
+    win::before_exit(move || stopped.stop())?;
+    server.run(&listener, move |viewer| {
         Screen::new(monitor, scale)?.with_sign(viewer)
     })
 }
